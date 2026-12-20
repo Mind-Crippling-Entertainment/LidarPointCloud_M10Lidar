@@ -1,0 +1,7 @@
+{
+	"InstallScripts" : 
+	[
+		"I:/Development/AgenticLidarPointCloud/build/cmake_install.cmake"
+	],
+	"Parallel" : false
+}
