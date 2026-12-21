@@ -100,7 +100,7 @@ CMAKE_INSTALL_PREFIX:PATH=C:/Program Files (x86)/M10LidarPointCloud
 CMAKE_LINKER:FILEPATH=C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/link.exe
 
 //make program
-CMAKE_MAKE_PROGRAM:FILEPATH=C:/PROGRA~1/MICROS~1/18/COMMUN~1/Common7/IDE/COMMON~1/MICROS~1/CMake/Ninja/ninja.exe
+CMAKE_MAKE_PROGRAM:FILEPATH=C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe
 
 //Flags used by the linker during the creation of modules during
 // all build types.
@@ -274,6 +274,9 @@ OpenMP_C_FLAGS:STRING=-openmp
 //C compiler libraries for OpenMP parallelization
 OpenMP_C_LIB_NAMES:STRING=
 
+//path to 2d headers
+PCL_2D_INCLUDE_DIR:PATH=C:/Program Files/PCL 1.15.1/include/pcl-1.15
+
 //path to common headers
 PCL_COMMON_INCLUDE_DIR:PATH=C:/Program Files/PCL 1.15.1/include/pcl-1.15
 
@@ -285,6 +288,24 @@ PCL_COMMON_LIBRARY_DEBUG:FILEPATH=C:/Program Files/PCL 1.15.1/lib/pcl_commond.li
 
 //The directory containing a CMake configuration file for PCL.
 PCL_DIR:PATH=C:/Program Files/PCL 1.15.1/cmake
+
+//path to features headers
+PCL_FEATURES_INCLUDE_DIR:PATH=C:/Program Files/PCL 1.15.1/include/pcl-1.15
+
+//path to pcl_features library
+PCL_FEATURES_LIBRARY:FILEPATH=C:/Program Files/PCL 1.15.1/lib/pcl_features.lib
+
+//path to pcl_features library debug
+PCL_FEATURES_LIBRARY_DEBUG:FILEPATH=C:/Program Files/PCL 1.15.1/lib/pcl_featuresd.lib
+
+//path to filters headers
+PCL_FILTERS_INCLUDE_DIR:PATH=C:/Program Files/PCL 1.15.1/include/pcl-1.15
+
+//path to pcl_filters library
+PCL_FILTERS_LIBRARY:FILEPATH=C:/Program Files/PCL 1.15.1/lib/pcl_filters.lib
+
+//path to pcl_filters library debug
+PCL_FILTERS_LIBRARY_DEBUG:FILEPATH=C:/Program Files/PCL 1.15.1/lib/pcl_filtersd.lib
 
 //path to geometry headers
 PCL_GEOMETRY_INCLUDE_DIR:PATH=C:/Program Files/PCL 1.15.1/include/pcl-1.15
@@ -324,6 +345,24 @@ PCL_OCTREE_LIBRARY:FILEPATH=C:/Program Files/PCL 1.15.1/lib/pcl_octree.lib
 
 //path to pcl_octree library debug
 PCL_OCTREE_LIBRARY_DEBUG:FILEPATH=C:/Program Files/PCL 1.15.1/lib/pcl_octreed.lib
+
+//path to registration headers
+PCL_REGISTRATION_INCLUDE_DIR:PATH=C:/Program Files/PCL 1.15.1/include/pcl-1.15
+
+//path to pcl_registration library
+PCL_REGISTRATION_LIBRARY:FILEPATH=C:/Program Files/PCL 1.15.1/lib/pcl_registration.lib
+
+//path to pcl_registration library debug
+PCL_REGISTRATION_LIBRARY_DEBUG:FILEPATH=C:/Program Files/PCL 1.15.1/lib/pcl_registrationd.lib
+
+//path to sample_consensus headers
+PCL_SAMPLE_CONSENSUS_INCLUDE_DIR:PATH=C:/Program Files/PCL 1.15.1/include/pcl-1.15
+
+//path to pcl_sample_consensus library
+PCL_SAMPLE_CONSENSUS_LIBRARY:FILEPATH=C:/Program Files/PCL 1.15.1/lib/pcl_sample_consensus.lib
+
+//path to pcl_sample_consensus library debug
+PCL_SAMPLE_CONSENSUS_LIBRARY_DEBUG:FILEPATH=C:/Program Files/PCL 1.15.1/lib/pcl_sample_consensusd.lib
 
 //path to search headers
 PCL_SEARCH_INCLUDE_DIR:PATH=C:/Program Files/PCL 1.15.1/include/pcl-1.15
@@ -544,9 +583,15 @@ FIND_PACKAGE_MESSAGE_DETAILS_OpenMP_CXX:INTERNAL=[-openmp][v2.0()]
 //Details about finding OpenNI2
 FIND_PACKAGE_MESSAGE_DETAILS_OpenNI2:INTERNAL=[C:/Program Files/OpenNI2/Lib/OpenNI2.lib][C:/Program Files/OpenNI2/Include][v2.2.0.33()]
 //Details about finding PCL
-FIND_PACKAGE_MESSAGE_DETAILS_PCL:INTERNAL=[pcl_common;pcl_octree;pcl_io_ply;pcl_io;pcl_kdtree;pcl_search;pcl_visualization;Boost::system;Boost::iostreams;Boost::filesystem;Boost::serialization;C:/Program Files/OpenNI2/Lib/OpenNI2.lib;VTK::ChartsCore;VTK::CommonColor;VTK::CommonComputationalGeometry;VTK::CommonCore;VTK::CommonDataModel;VTK::CommonExecutionModel;VTK::CommonMath;VTK::CommonMisc;VTK::CommonTransforms;VTK::FiltersCore;VTK::FiltersExtraction;VTK::FiltersGeneral;VTK::FiltersGeometry;VTK::FiltersModeling;VTK::FiltersSources;VTK::ImagingCore;VTK::ImagingSources;VTK::InteractionImage;VTK::InteractionStyle;VTK::InteractionWidgets;VTK::IOCore;VTK::IOGeometry;VTK::IOImage;VTK::IOLegacy;VTK::IOPLY;VTK::RenderingAnnotation;VTK::RenderingCore;VTK::RenderingContext2D;VTK::RenderingLOD;VTK::RenderingFreeType;VTK::ViewsCore;VTK::ViewsContext2D;VTK::RenderingOpenGL2;VTK::RenderingContextOpenGL2;FLANN::FLANN][C:/Program Files/PCL 1.15.1/include/pcl-1.15;C:/Program Files/PCL 1.15.1/3rdParty/Eigen3/include/eigen3;C:/Program Files/OpenNI2/Include][v()]
+FIND_PACKAGE_MESSAGE_DETAILS_PCL:INTERNAL=[pcl_common;pcl_octree;pcl_io_ply;pcl_io;pcl_kdtree;pcl_search;pcl_visualization;pcl_sample_consensus;pcl_filters;pcl_features;pcl_registration;Boost::system;Boost::iostreams;Boost::filesystem;Boost::serialization;C:/Program Files/OpenNI2/Lib/OpenNI2.lib;VTK::ChartsCore;VTK::CommonColor;VTK::CommonComputationalGeometry;VTK::CommonCore;VTK::CommonDataModel;VTK::CommonExecutionModel;VTK::CommonMath;VTK::CommonMisc;VTK::CommonTransforms;VTK::FiltersCore;VTK::FiltersExtraction;VTK::FiltersGeneral;VTK::FiltersGeometry;VTK::FiltersModeling;VTK::FiltersSources;VTK::ImagingCore;VTK::ImagingSources;VTK::InteractionImage;VTK::InteractionStyle;VTK::InteractionWidgets;VTK::IOCore;VTK::IOGeometry;VTK::IOImage;VTK::IOLegacy;VTK::IOPLY;VTK::RenderingAnnotation;VTK::RenderingCore;VTK::RenderingContext2D;VTK::RenderingLOD;VTK::RenderingFreeType;VTK::ViewsCore;VTK::ViewsContext2D;VTK::RenderingOpenGL2;VTK::RenderingContextOpenGL2;FLANN::FLANN][C:/Program Files/PCL 1.15.1/include/pcl-1.15;C:/Program Files/PCL 1.15.1/3rdParty/Eigen3/include/eigen3;C:/Program Files/OpenNI2/Include][v()]
+//Details about finding PCL_2D
+FIND_PACKAGE_MESSAGE_DETAILS_PCL_2D:INTERNAL=[C:/Program Files/PCL 1.15.1/include/pcl-1.15][v()]
 //Details about finding PCL_COMMON
 FIND_PACKAGE_MESSAGE_DETAILS_PCL_COMMON:INTERNAL=[C:/Program Files/PCL 1.15.1/lib/pcl_common.lib][C:/Program Files/PCL 1.15.1/include/pcl-1.15][v()]
+//Details about finding PCL_FEATURES
+FIND_PACKAGE_MESSAGE_DETAILS_PCL_FEATURES:INTERNAL=[C:/Program Files/PCL 1.15.1/lib/pcl_features.lib][C:/Program Files/PCL 1.15.1/include/pcl-1.15][v()]
+//Details about finding PCL_FILTERS
+FIND_PACKAGE_MESSAGE_DETAILS_PCL_FILTERS:INTERNAL=[C:/Program Files/PCL 1.15.1/lib/pcl_filters.lib][C:/Program Files/PCL 1.15.1/include/pcl-1.15][v()]
 //Details about finding PCL_GEOMETRY
 FIND_PACKAGE_MESSAGE_DETAILS_PCL_GEOMETRY:INTERNAL=[C:/Program Files/PCL 1.15.1/include/pcl-1.15][v()]
 //Details about finding PCL_IO
@@ -557,6 +602,10 @@ FIND_PACKAGE_MESSAGE_DETAILS_PCL_IO_PLY:INTERNAL=[C:/Program Files/PCL 1.15.1/li
 FIND_PACKAGE_MESSAGE_DETAILS_PCL_KDTREE:INTERNAL=[C:/Program Files/PCL 1.15.1/lib/pcl_kdtree.lib][C:/Program Files/PCL 1.15.1/include/pcl-1.15][v()]
 //Details about finding PCL_OCTREE
 FIND_PACKAGE_MESSAGE_DETAILS_PCL_OCTREE:INTERNAL=[C:/Program Files/PCL 1.15.1/lib/pcl_octree.lib][C:/Program Files/PCL 1.15.1/include/pcl-1.15][v()]
+//Details about finding PCL_REGISTRATION
+FIND_PACKAGE_MESSAGE_DETAILS_PCL_REGISTRATION:INTERNAL=[C:/Program Files/PCL 1.15.1/lib/pcl_registration.lib][C:/Program Files/PCL 1.15.1/include/pcl-1.15][v()]
+//Details about finding PCL_SAMPLE_CONSENSUS
+FIND_PACKAGE_MESSAGE_DETAILS_PCL_SAMPLE_CONSENSUS:INTERNAL=[C:/Program Files/PCL 1.15.1/lib/pcl_sample_consensus.lib][C:/Program Files/PCL 1.15.1/include/pcl-1.15][v()]
 //Details about finding PCL_SEARCH
 FIND_PACKAGE_MESSAGE_DETAILS_PCL_SEARCH:INTERNAL=[C:/Program Files/PCL 1.15.1/lib/pcl_search.lib][C:/Program Files/PCL 1.15.1/include/pcl-1.15][v()]
 //Details about finding PCL_VISUALIZATION
@@ -579,12 +628,26 @@ OpenMP_C_FLAGS-ADVANCED:INTERNAL=1
 OpenMP_C_LIB_NAMES-ADVANCED:INTERNAL=1
 //Result of TRY_COMPILE
 OpenMP_SPECTEST_CXX_:INTERNAL=TRUE
+//ADVANCED property for variable: PCL_2D_INCLUDE_DIR
+PCL_2D_INCLUDE_DIR-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: PCL_COMMON_INCLUDE_DIR
 PCL_COMMON_INCLUDE_DIR-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: PCL_COMMON_LIBRARY
 PCL_COMMON_LIBRARY-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: PCL_COMMON_LIBRARY_DEBUG
 PCL_COMMON_LIBRARY_DEBUG-ADVANCED:INTERNAL=1
+//ADVANCED property for variable: PCL_FEATURES_INCLUDE_DIR
+PCL_FEATURES_INCLUDE_DIR-ADVANCED:INTERNAL=1
+//ADVANCED property for variable: PCL_FEATURES_LIBRARY
+PCL_FEATURES_LIBRARY-ADVANCED:INTERNAL=1
+//ADVANCED property for variable: PCL_FEATURES_LIBRARY_DEBUG
+PCL_FEATURES_LIBRARY_DEBUG-ADVANCED:INTERNAL=1
+//ADVANCED property for variable: PCL_FILTERS_INCLUDE_DIR
+PCL_FILTERS_INCLUDE_DIR-ADVANCED:INTERNAL=1
+//ADVANCED property for variable: PCL_FILTERS_LIBRARY
+PCL_FILTERS_LIBRARY-ADVANCED:INTERNAL=1
+//ADVANCED property for variable: PCL_FILTERS_LIBRARY_DEBUG
+PCL_FILTERS_LIBRARY_DEBUG-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: PCL_GEOMETRY_INCLUDE_DIR
 PCL_GEOMETRY_INCLUDE_DIR-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: PCL_IO_INCLUDE_DIR
@@ -611,6 +674,18 @@ PCL_OCTREE_INCLUDE_DIR-ADVANCED:INTERNAL=1
 PCL_OCTREE_LIBRARY-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: PCL_OCTREE_LIBRARY_DEBUG
 PCL_OCTREE_LIBRARY_DEBUG-ADVANCED:INTERNAL=1
+//ADVANCED property for variable: PCL_REGISTRATION_INCLUDE_DIR
+PCL_REGISTRATION_INCLUDE_DIR-ADVANCED:INTERNAL=1
+//ADVANCED property for variable: PCL_REGISTRATION_LIBRARY
+PCL_REGISTRATION_LIBRARY-ADVANCED:INTERNAL=1
+//ADVANCED property for variable: PCL_REGISTRATION_LIBRARY_DEBUG
+PCL_REGISTRATION_LIBRARY_DEBUG-ADVANCED:INTERNAL=1
+//ADVANCED property for variable: PCL_SAMPLE_CONSENSUS_INCLUDE_DIR
+PCL_SAMPLE_CONSENSUS_INCLUDE_DIR-ADVANCED:INTERNAL=1
+//ADVANCED property for variable: PCL_SAMPLE_CONSENSUS_LIBRARY
+PCL_SAMPLE_CONSENSUS_LIBRARY-ADVANCED:INTERNAL=1
+//ADVANCED property for variable: PCL_SAMPLE_CONSENSUS_LIBRARY_DEBUG
+PCL_SAMPLE_CONSENSUS_LIBRARY_DEBUG-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: PCL_SEARCH_INCLUDE_DIR
 PCL_SEARCH_INCLUDE_DIR-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: PCL_SEARCH_LIBRARY

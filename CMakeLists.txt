@@ -11,30 +11,49 @@ if(DEFINED ENV{PCL_ROOT})
 endif()
 
 find_package(Threads REQUIRED)
-find_package(PCL CONFIG REQUIRED COMPONENTS common io visualization)
+find_package(PCL CONFIG REQUIRED COMPONENTS common io visualization filters registration)
 
 add_library(m10_core STATIC
     src/m10_protocol.cpp
     src/m10_protocol.hpp
     src/serial_port.cpp
     src/serial_port.hpp
+    src/wifi_udp.cpp
+    src/wifi_udp.hpp
+    src/bno055_imu.cpp
+    src/bno055_imu.hpp
+    src/lidar_mapper.cpp
+    src/lidar_mapper.hpp
 )
 
 target_include_directories(m10_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 
-target_link_libraries(m10_core PUBLIC
-    Threads::Threads
+target_include_directories(m10_core SYSTEM PUBLIC
+    ${PCL_INCLUDE_DIRS}
 )
 
+target_link_libraries(m10_core PUBLIC
+    Threads::Threads
+    pcl_common
+    pcl_kdtree
+    pcl_search
+    pcl_filters
+    pcl_registration
+)
+
+if(TARGET FLANN::FLANN)
+    target_link_libraries(m10_core PUBLIC FLANN::FLANN)
+endif()
+
 if(WIN32)
-    target_link_libraries(m10_core PUBLIC advapi32)
+    target_link_libraries(m10_core PUBLIC advapi32 ws2_32)
 endif()
 
 if(MSVC)
     target_compile_definitions(m10_core PUBLIC NOMINMAX _CRT_SECURE_NO_WARNINGS)
-    target_compile_options(m10_core PRIVATE /W4)
+    target_compile_options(m10_core PRIVATE /W3 /bigobj)
 else()
     target_compile_options(m10_core PRIVATE -Wall -Wextra)
 endif()

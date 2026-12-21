@@ -21,6 +21,7 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <thread>
@@ -56,15 +57,23 @@ struct GuiWindow::Impl {
     std::unique_ptr<QApplication> app;
     std::unique_ptr<LidarMainWindow> window;
 
+    // Row 1: LiDAR & Mapping Mode controls
     QComboBox* port_combo = nullptr;
     QPushButton* refresh_btn = nullptr;
     QPushButton* connect_btn = nullptr;
+    QComboBox* mode_combo = nullptr;
     QPushButton* save_btn = nullptr;
     QPushButton* save_as_btn = nullptr;
-    QCheckBox* accum_check = nullptr;
     QPushButton* clear_btn = nullptr;
     QPushButton* reset_btn = nullptr;
     QCheckBox* hex_toggle_check = nullptr;
+
+    // Row 2: BNO055 IMU controls
+    QComboBox* imu_port_combo = nullptr;
+    QComboBox* imu_proto_combo = nullptr;
+    QPushButton* imu_connect_btn = nullptr;
+    QPushButton* imu_zero_btn = nullptr;
+    QLabel* imu_status_label = nullptr;
 
     QVTKOpenGLNativeWidget* vtk_widget = nullptr;
     QWidget* console_panel = nullptr;
@@ -78,9 +87,11 @@ struct GuiWindow::Impl {
     GuiCallbacks callbacks;
     bool closed = false;
     bool connected = false;
+    bool imu_connected = false;
     bool hex_visible = true;
     bool hex_paused = false;
     std::string active_port;
+    std::string active_imu_port;
 
     void updateConnectButtonLabel() {
         if (!connect_btn || !port_combo) {
@@ -92,6 +103,19 @@ struct GuiWindow::Impl {
             connect_btn->setText("Disconnect");
         } else {
             connect_btn->setText("Connect");
+        }
+    }
+
+    void updateImuConnectButtonLabel() {
+        if (!imu_connect_btn || !imu_port_combo) {
+            return;
+        }
+        const QString chosen = imu_port_combo->currentText().trimmed();
+        const QString active = QString::fromStdString(active_imu_port);
+        if (imu_connected && !active.isEmpty() && chosen.compare(active, Qt::CaseInsensitive) == 0) {
+            imu_connect_btn->setText("Disconnect IMU");
+        } else {
+            imu_connect_btn->setText("Connect IMU");
         }
     }
 };
@@ -124,44 +148,78 @@ bool GuiWindow::create(const std::string& title, int width, int height, GuiCallb
     root_layout->setContentsMargins(0, 0, 0, 0);
     root_layout->setSpacing(0);
 
-    // Top control toolbar
-    auto* toolbar = new QWidget(central);
-    toolbar->setFixedHeight(46);
-    auto* tb_layout = new QHBoxLayout(toolbar);
-    tb_layout->setContentsMargins(10, 6, 10, 6);
-    tb_layout->setSpacing(6);
+    // Row 1: LiDAR & Mapping Mode toolbar
+    auto* toolbar1 = new QWidget(central);
+    toolbar1->setFixedHeight(42);
+    auto* tb1 = new QHBoxLayout(toolbar1);
+    tb1->setContentsMargins(10, 5, 10, 5);
+    tb1->setSpacing(6);
 
-    auto* port_label = new QLabel("Port:", toolbar);
-    impl_->port_combo = new QComboBox(toolbar);
+    impl_->port_combo = new QComboBox(toolbar1);
     impl_->port_combo->setEditable(true);
-    impl_->port_combo->setMinimumWidth(155);
+    impl_->port_combo->setMinimumWidth(185);
 
-    impl_->refresh_btn = new QPushButton("Refresh", toolbar);
-    impl_->connect_btn = new QPushButton("Connect", toolbar);
-    impl_->save_btn = new QPushButton("Save PCD", toolbar);
-    impl_->save_as_btn = new QPushButton("Save As...", toolbar);
-    impl_->accum_check = new QCheckBox("Accumulate", toolbar);
-    impl_->clear_btn = new QPushButton("Clear", toolbar);
-    impl_->reset_btn = new QPushButton("Reset View", toolbar);
-    impl_->hex_toggle_check = new QCheckBox("Hex Console", toolbar);
+    impl_->refresh_btn = new QPushButton("Refresh", toolbar1);
+    impl_->connect_btn = new QPushButton("Connect", toolbar1);
+
+    impl_->mode_combo = new QComboBox(toolbar1);
+    impl_->mode_combo->addItem("Live 360 deg Scan");
+    impl_->mode_combo->addItem("Accumulate (Static)");
+    impl_->mode_combo->addItem("2D Moving SLAM");
+    impl_->mode_combo->addItem("3D Tilt-Sweep (IMU)");
+
+    impl_->save_btn = new QPushButton("Save PCD", toolbar1);
+    impl_->save_as_btn = new QPushButton("Save As...", toolbar1);
+    impl_->clear_btn = new QPushButton("Clear Map", toolbar1);
+    impl_->reset_btn = new QPushButton("Reset View", toolbar1);
+    impl_->hex_toggle_check = new QCheckBox("Hex Console", toolbar1);
     impl_->hex_toggle_check->setChecked(true);
 
-    tb_layout->addWidget(port_label);
-    tb_layout->addWidget(impl_->port_combo);
-    tb_layout->addWidget(impl_->refresh_btn);
-    tb_layout->addWidget(impl_->connect_btn);
-    tb_layout->addSpacing(10);
-    tb_layout->addWidget(impl_->save_btn);
-    tb_layout->addWidget(impl_->save_as_btn);
-    tb_layout->addSpacing(10);
-    tb_layout->addWidget(impl_->accum_check);
-    tb_layout->addWidget(impl_->clear_btn);
-    tb_layout->addWidget(impl_->reset_btn);
-    tb_layout->addSpacing(10);
-    tb_layout->addWidget(impl_->hex_toggle_check);
-    tb_layout->addStretch(1);
+    tb1->addWidget(new QLabel("LiDAR Port:", toolbar1));
+    tb1->addWidget(impl_->port_combo);
+    tb1->addWidget(impl_->refresh_btn);
+    tb1->addWidget(impl_->connect_btn);
+    tb1->addSpacing(8);
+    tb1->addWidget(new QLabel("Mode:", toolbar1));
+    tb1->addWidget(impl_->mode_combo);
+    tb1->addSpacing(8);
+    tb1->addWidget(impl_->save_btn);
+    tb1->addWidget(impl_->save_as_btn);
+    tb1->addWidget(impl_->clear_btn);
+    tb1->addWidget(impl_->reset_btn);
+    tb1->addSpacing(6);
+    tb1->addWidget(impl_->hex_toggle_check);
+    tb1->addStretch(1);
+    root_layout->addWidget(toolbar1);
 
-    root_layout->addWidget(toolbar);
+    // Row 2: BNO055 IMU toolbar
+    auto* toolbar2 = new QWidget(central);
+    toolbar2->setFixedHeight(38);
+    auto* tb2 = new QHBoxLayout(toolbar2);
+    tb2->setContentsMargins(10, 3, 10, 5);
+    tb2->setSpacing(6);
+
+    impl_->imu_port_combo = new QComboBox(toolbar2);
+    impl_->imu_port_combo->setEditable(true);
+    impl_->imu_port_combo->setMinimumWidth(145);
+
+    impl_->imu_proto_combo = new QComboBox(toolbar2);
+    impl_->imu_proto_combo->addItem("CSV Bridge (115200)");
+    impl_->imu_proto_combo->addItem("BNO055 UART (115200)");
+
+    impl_->imu_connect_btn = new QPushButton("Connect IMU", toolbar2);
+    impl_->imu_zero_btn = new QPushButton("Zero IMU", toolbar2);
+    impl_->imu_status_label = new QLabel(
+        "IMU: Disconnected (optional for 2D SLAM, required for 3D Tilt-Sweep)", toolbar2);
+
+    tb2->addWidget(new QLabel("BNO055 IMU:", toolbar2));
+    tb2->addWidget(impl_->imu_port_combo);
+    tb2->addWidget(impl_->imu_proto_combo);
+    tb2->addWidget(impl_->imu_connect_btn);
+    tb2->addWidget(impl_->imu_zero_btn);
+    tb2->addSpacing(8);
+    tb2->addWidget(impl_->imu_status_label, 1);
+    root_layout->addWidget(toolbar2);
 
     // Vertical splitter: 3D VTK viewport on top, docked Hex Console on bottom
     auto* splitter = new QSplitter(Qt::Vertical, central);
@@ -171,7 +229,6 @@ bool GuiWindow::create(const std::string& title, int width, int height, GuiCallb
     impl_->vtk_widget->setRenderWindow(impl_->render_window);
     splitter->addWidget(impl_->vtk_widget);
 
-    // Bottom docked Hex Console panel
     impl_->console_panel = new QWidget(splitter);
     auto* console_layout = new QVBoxLayout(impl_->console_panel);
     console_layout->setContentsMargins(0, 0, 0, 0);
@@ -206,7 +263,7 @@ bool GuiWindow::create(const std::string& title, int width, int height, GuiCallb
     splitter->addWidget(impl_->console_panel);
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 1);
-    splitter->setSizes({std::max(300, height - 260), 216});
+    splitter->setSizes({std::max(300, height - 290), 200});
 
     root_layout->addWidget(splitter, 1);
     impl_->window->setCentralWidget(central);
@@ -214,6 +271,9 @@ bool GuiWindow::create(const std::string& title, int width, int height, GuiCallb
     // Wire signals to callbacks
     QObject::connect(impl_->port_combo, &QComboBox::currentTextChanged, [this](const QString&) {
         impl_->updateConnectButtonLabel();
+    });
+    QObject::connect(impl_->imu_port_combo, &QComboBox::currentTextChanged, [this](const QString&) {
+        impl_->updateImuConnectButtonLabel();
     });
     QObject::connect(impl_->refresh_btn, &QPushButton::clicked, [this]() {
         if (impl_->callbacks.on_refresh_ports) {
@@ -223,6 +283,21 @@ bool GuiWindow::create(const std::string& title, int width, int height, GuiCallb
     QObject::connect(impl_->connect_btn, &QPushButton::clicked, [this]() {
         if (impl_->callbacks.on_connect_or_disconnect) {
             impl_->callbacks.on_connect_or_disconnect(selectedPort());
+        }
+    });
+    QObject::connect(impl_->imu_connect_btn, &QPushButton::clicked, [this]() {
+        if (impl_->callbacks.on_imu_connect_or_disconnect) {
+            impl_->callbacks.on_imu_connect_or_disconnect(selectedImuPort(), selectedImuProtocol());
+        }
+    });
+    QObject::connect(impl_->imu_zero_btn, &QPushButton::clicked, [this]() {
+        if (impl_->callbacks.on_imu_zero) {
+            impl_->callbacks.on_imu_zero();
+        }
+    });
+    QObject::connect(impl_->mode_combo, qOverload<int>(&QComboBox::currentIndexChanged), [this](int idx) {
+        if (idx >= 0 && impl_->callbacks.on_mapping_mode_changed) {
+            impl_->callbacks.on_mapping_mode_changed(idx);
         }
     });
     QObject::connect(impl_->save_btn, &QPushButton::clicked, [this]() {
@@ -238,11 +313,6 @@ bool GuiWindow::create(const std::string& title, int width, int height, GuiCallb
             "PCL Point Cloud (*.pcd);;All Files (*)");
         if (!path.isEmpty() && impl_->callbacks.on_save_pcd_as) {
             impl_->callbacks.on_save_pcd_as(path.toStdString());
-        }
-    });
-    QObject::connect(impl_->accum_check, &QCheckBox::toggled, [this](bool checked) {
-        if (impl_->callbacks.on_toggle_accumulate) {
-            impl_->callbacks.on_toggle_accumulate(checked);
         }
     });
     QObject::connect(impl_->clear_btn, &QPushButton::clicked, [this]() {
@@ -308,7 +378,7 @@ vtkSmartPointer<vtkRenderWindowInteractor> GuiWindow::interactor() const {
 }
 
 void GuiWindow::initializeInteractor() {
-    // QVTKOpenGLNativeWidget owns and initializes its QVTKInteractor automatically.
+    // QVTKOpenGLNativeWidget manages QVTKInteractor initialization automatically.
 }
 
 void GuiWindow::render() {
@@ -318,9 +388,7 @@ void GuiWindow::render() {
 }
 
 void GuiWindow::setPortList(const std::vector<std::string>& ports, const std::string& selected_port) {
-    if (!impl_ || !impl_->port_combo) {
-        return;
-    }
+    if (!impl_ || !impl_->port_combo) return;
 
     QSignalBlocker blocker(impl_->port_combo);
     impl_->port_combo->clear();
@@ -347,25 +415,77 @@ void GuiWindow::setPortList(const std::vector<std::string>& ports, const std::st
 }
 
 std::string GuiWindow::selectedPort() const {
-    if (!impl_ || !impl_->port_combo) {
-        return {};
-    }
-    return impl_->port_combo->currentText().trimmed().toStdString();
+    return (impl_ && impl_->port_combo) ? impl_->port_combo->currentText().trimmed().toStdString()
+                                        : std::string{};
 }
 
 void GuiWindow::setConnectionState(bool connected, const std::string& active_port) {
-    if (!impl_) {
-        return;
-    }
+    if (!impl_) return;
     impl_->connected = connected;
     impl_->active_port = active_port;
     impl_->updateConnectButtonLabel();
 }
 
-void GuiWindow::setAccumulateChecked(bool checked) {
-    if (impl_ && impl_->accum_check) {
-        QSignalBlocker blocker(impl_->accum_check);
-        impl_->accum_check->setChecked(checked);
+void GuiWindow::setImuPortList(const std::vector<std::string>& ports, const std::string& selected_port) {
+    if (!impl_ || !impl_->imu_port_combo) return;
+
+    QSignalBlocker blocker(impl_->imu_port_combo);
+    impl_->imu_port_combo->clear();
+    int selected_idx = -1;
+    const QString target = QString::fromStdString(selected_port);
+
+    for (std::size_t i = 0; i < ports.size(); ++i) {
+        const QString item = QString::fromStdString(ports[i]);
+        impl_->imu_port_combo->addItem(item);
+        if (!target.isEmpty() && item.compare(target, Qt::CaseInsensitive) == 0) {
+            selected_idx = static_cast<int>(i);
+        }
+    }
+
+    if (selected_idx >= 0) {
+        impl_->imu_port_combo->setCurrentIndex(selected_idx);
+    } else if (!target.isEmpty()) {
+        impl_->imu_port_combo->setEditText(target);
+    } else if (!ports.empty()) {
+        impl_->imu_port_combo->setCurrentIndex(0);
+    }
+
+    impl_->updateImuConnectButtonLabel();
+}
+
+std::string GuiWindow::selectedImuPort() const {
+    return (impl_ && impl_->imu_port_combo) ? impl_->imu_port_combo->currentText().trimmed().toStdString()
+                                            : std::string{};
+}
+
+int GuiWindow::selectedImuProtocol() const {
+    return (impl_ && impl_->imu_proto_combo) ? std::max(0, impl_->imu_proto_combo->currentIndex()) : 0;
+}
+
+void GuiWindow::setImuProtocol(int protocol_index) {
+    if (impl_ && impl_->imu_proto_combo) {
+        QSignalBlocker blocker(impl_->imu_proto_combo);
+        impl_->imu_proto_combo->setCurrentIndex(protocol_index);
+    }
+}
+
+void GuiWindow::setImuConnectionState(bool connected, const std::string& active_port) {
+    if (!impl_) return;
+    impl_->imu_connected = connected;
+    impl_->active_imu_port = active_port;
+    impl_->updateImuConnectButtonLabel();
+}
+
+void GuiWindow::setImuStatusText(const std::string& status_text) {
+    if (impl_ && impl_->imu_status_label) {
+        impl_->imu_status_label->setText(QString::fromStdString(status_text));
+    }
+}
+
+void GuiWindow::setMappingMode(int mode_index) {
+    if (impl_ && impl_->mode_combo) {
+        QSignalBlocker blocker(impl_->mode_combo);
+        impl_->mode_combo->setCurrentIndex(mode_index);
     }
 }
 
@@ -376,9 +496,7 @@ void GuiWindow::setWindowTitle(const std::string& title) {
 }
 
 void GuiWindow::setHexConsoleText(const std::string& text, bool scroll_to_bottom) {
-    if (!impl_ || !impl_->hex_edit) {
-        return;
-    }
+    if (!impl_ || !impl_->hex_edit) return;
     impl_->hex_edit->setPlainText(QString::fromStdString(text));
     if (scroll_to_bottom) {
         if (auto* sb = impl_->hex_edit->verticalScrollBar()) {

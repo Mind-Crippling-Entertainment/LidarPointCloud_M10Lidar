@@ -320,6 +320,31 @@ int SerialPort::read(std::uint8_t* buffer, std::size_t max_bytes, std::string& o
     return static_cast<int>(bytes_read);
 }
 
+int SerialPort::write(const std::uint8_t* data, std::size_t length, std::string& out_error) {
+    if (handle_ == nullptr) {
+        out_error = "Serial port is not open";
+        return -1;
+    }
+    if (data == nullptr || length == 0) {
+        return 0;
+    }
+
+    DWORD bytes_written = 0;
+    const BOOL ok = WriteFile(
+        static_cast<HANDLE>(handle_),
+        data,
+        static_cast<DWORD>(length),
+        &bytes_written,
+        nullptr);
+
+    if (!ok) {
+        out_error = "WriteFile failed (" + formatWin32Error(GetLastError()) + ")";
+        return -1;
+    }
+
+    return static_cast<int>(bytes_written);
+}
+
 #else
 
 std::vector<std::string> enumerateSerialPorts() {
@@ -449,6 +474,37 @@ int SerialPort::read(std::uint8_t* buffer, std::size_t max_bytes, std::string& o
     }
 
     return static_cast<int>(n);
+}
+
+int SerialPort::write(const std::uint8_t* data, std::size_t length, std::string& out_error) {
+    if (fd_ < 0) {
+        out_error = "Serial port is not open";
+        return -1;
+    }
+    if (data == nullptr || length == 0) {
+        return 0;
+    }
+
+    std::size_t total_written = 0;
+    while (total_written < length) {
+        const ssize_t n = ::write(fd_, data + total_written, length - total_written);
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+                struct pollfd pfd{};
+                pfd.fd = fd_;
+                pfd.events = POLLOUT;
+                if (::poll(&pfd, 1, 50) <= 0) {
+                    break;
+                }
+                continue;
+            }
+            out_error = std::string("write failed: ") + std::strerror(errno);
+            return -1;
+        }
+        total_written += static_cast<std::size_t>(n);
+    }
+
+    return static_cast<int>(total_written);
 }
 
 #endif

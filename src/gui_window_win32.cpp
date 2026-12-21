@@ -16,22 +16,29 @@ namespace m10 {
 
 namespace {
 
-constexpr int kToolbarHeight = 46;
+constexpr int kToolbarRow1Height = 42;
+constexpr int kToolbarRow2Height = 38;
+constexpr int kToolbarTotalHeight = kToolbarRow1Height + kToolbarRow2Height;
 constexpr int kConsoleHeaderHeight = 28;
-constexpr int kConsoleTotalHeight = 216;
+constexpr int kConsoleTotalHeight = 200;
 
 constexpr int kIdPortCombo = 1001;
 constexpr int kIdRefreshBtn = 1002;
 constexpr int kIdConnectBtn = 1003;
-constexpr int kIdSaveBtn = 1004;
-constexpr int kIdSaveAsBtn = 1005;
-constexpr int kIdAccumCheck = 1006;
+constexpr int kIdModeCombo = 1004;
+constexpr int kIdSaveBtn = 1005;
+constexpr int kIdSaveAsBtn = 1006;
 constexpr int kIdClearBtn = 1007;
 constexpr int kIdResetBtn = 1008;
 constexpr int kIdHexToggleCheck = 1009;
 constexpr int kIdHexPauseBtn = 1010;
 constexpr int kIdHexClearBtn = 1011;
 constexpr int kIdHexEdit = 1012;
+
+constexpr int kIdImuPortCombo = 1020;
+constexpr int kIdImuProtoCombo = 1021;
+constexpr int kIdImuConnectBtn = 1022;
+constexpr int kIdImuZeroBtn = 1023;
 
 std::string trimWhitespace(const std::string& s) {
     std::size_t start = 0;
@@ -80,16 +87,27 @@ bool promptSavePcdPath(HWND owner, std::string& out_path) {
 struct GuiWindow::Impl {
     HWND main_hwnd = nullptr;
     HWND viewport_hwnd = nullptr;
+
+    // Row 1: LiDAR & Mapping controls
     HWND port_label = nullptr;
     HWND port_combo = nullptr;
     HWND refresh_btn = nullptr;
     HWND connect_btn = nullptr;
+    HWND mode_label = nullptr;
+    HWND mode_combo = nullptr;
     HWND save_btn = nullptr;
     HWND save_as_btn = nullptr;
-    HWND accum_check = nullptr;
     HWND clear_btn = nullptr;
     HWND reset_btn = nullptr;
     HWND hex_toggle_check = nullptr;
+
+    // Row 2: BNO055 IMU controls
+    HWND imu_port_label = nullptr;
+    HWND imu_port_combo = nullptr;
+    HWND imu_proto_combo = nullptr;
+    HWND imu_connect_btn = nullptr;
+    HWND imu_zero_btn = nullptr;
+    HWND imu_status_label = nullptr;
 
     // Docked Hex Console controls
     HWND hex_header_label = nullptr;
@@ -109,12 +127,15 @@ struct GuiWindow::Impl {
     GuiCallbacks callbacks;
     bool closed = false;
     bool connected = false;
+    bool imu_connected = false;
     bool hex_visible = true;
     bool hex_paused = false;
     bool vtk_initialized = false;
     std::string active_port;
+    std::string active_imu_port;
     int viewport_w = 1280;
-    int viewport_h = 620;
+    int viewport_h = 560;
+    int imu_status_x = 560;
 
     void updateConnectButtonLabel() {
         if (!connect_btn) {
@@ -128,6 +149,19 @@ struct GuiWindow::Impl {
         }
     }
 
+    void updateImuConnectButtonLabel() {
+        if (!imu_connect_btn) {
+            return;
+        }
+        const std::string chosen = getComboText(imu_port_combo);
+        if (imu_connected && !active_imu_port.empty() &&
+            _stricmp(chosen.c_str(), active_imu_port.c_str()) == 0) {
+            SetWindowTextA(imu_connect_btn, "Disconnect IMU");
+        } else {
+            SetWindowTextA(imu_connect_btn, "Connect IMU");
+        }
+    }
+
     void updateConsoleVisibility() {
         const int cmd = hex_visible ? SW_SHOW : SW_HIDE;
         if (hex_header_label) ShowWindow(hex_header_label, cmd);
@@ -138,19 +172,24 @@ struct GuiWindow::Impl {
 
     void layoutChildren(int client_w, int client_h) {
         const int w = std::max(1, client_w);
-        const int console_h = (hex_visible && client_h > kToolbarHeight + kConsoleTotalHeight + 80)
+        const int console_h = (hex_visible && client_h > kToolbarTotalHeight + kConsoleTotalHeight + 80)
             ? kConsoleTotalHeight
-            : (hex_visible ? std::max(0, (client_h - kToolbarHeight) / 3) : 0);
+            : (hex_visible ? std::max(0, (client_h - kToolbarTotalHeight) / 3) : 0);
+
+        if (imu_status_label) {
+            const int status_w = std::max(100, w - imu_status_x - 10);
+            MoveWindow(imu_status_label, imu_status_x, kToolbarRow1Height + 6, status_w, 26, TRUE);
+        }
 
         viewport_w = w;
-        viewport_h = std::max(1, client_h - kToolbarHeight - console_h);
+        viewport_h = std::max(1, client_h - kToolbarTotalHeight - console_h);
 
         if (viewport_hwnd) {
-            MoveWindow(viewport_hwnd, 0, kToolbarHeight, viewport_w, viewport_h, TRUE);
+            MoveWindow(viewport_hwnd, 0, kToolbarTotalHeight, viewport_w, viewport_h, TRUE);
         }
 
         if (hex_visible && console_h > kConsoleHeaderHeight) {
-            const int header_y = kToolbarHeight + viewport_h;
+            const int header_y = kToolbarTotalHeight + viewport_h;
             const int btn_clear_w = 78;
             const int btn_pause_w = 72;
             const int pad = 8;
@@ -220,7 +259,8 @@ struct GuiWindow::Impl {
                     SetTextColor(hdc, RGB(30, 36, 44));
                     return reinterpret_cast<LRESULT>(self->console_header_brush);
                 }
-                SetBkMode(hdc, TRANSPARENT);
+                SetBkMode(hdc, OPAQUE);
+                SetBkColor(hdc, RGB(240, 242, 246));
                 SetTextColor(hdc, RGB(30, 34, 40));
                 return reinterpret_cast<LRESULT>(self->toolbar_brush);
             }
@@ -249,6 +289,29 @@ struct GuiWindow::Impl {
                     return 0;
                 }
 
+                if (ctrl_id == kIdImuPortCombo &&
+                    (notif == CBN_SELCHANGE || notif == CBN_EDITCHANGE)) {
+                    if (notif == CBN_SELCHANGE) {
+                        const LRESULT idx = SendMessageA(self->imu_port_combo, CB_GETCURSEL, 0, 0);
+                        if (idx != CB_ERR) {
+                            char item_buf[128]{};
+                            SendMessageA(self->imu_port_combo, CB_GETLBTEXT, static_cast<WPARAM>(idx),
+                                         reinterpret_cast<LPARAM>(item_buf));
+                            SetWindowTextA(self->imu_port_combo, item_buf);
+                        }
+                    }
+                    self->updateImuConnectButtonLabel();
+                    return 0;
+                }
+
+                if (ctrl_id == kIdModeCombo && notif == CBN_SELCHANGE) {
+                    const LRESULT idx = SendMessageA(self->mode_combo, CB_GETCURSEL, 0, 0);
+                    if (idx != CB_ERR && self->callbacks.on_mapping_mode_changed) {
+                        self->callbacks.on_mapping_mode_changed(static_cast<int>(idx));
+                    }
+                    return 0;
+                }
+
                 if (notif == BN_CLICKED) {
                     switch (ctrl_id) {
                         case kIdRefreshBtn:
@@ -259,6 +322,19 @@ struct GuiWindow::Impl {
                         case kIdConnectBtn:
                             if (self->callbacks.on_connect_or_disconnect) {
                                 self->callbacks.on_connect_or_disconnect(getComboText(self->port_combo));
+                            }
+                            return 0;
+                        case kIdImuConnectBtn:
+                            if (self->callbacks.on_imu_connect_or_disconnect) {
+                                const int proto = static_cast<int>(
+                                    SendMessageA(self->imu_proto_combo, CB_GETCURSEL, 0, 0));
+                                self->callbacks.on_imu_connect_or_disconnect(
+                                    getComboText(self->imu_port_combo), std::max(0, proto));
+                            }
+                            return 0;
+                        case kIdImuZeroBtn:
+                            if (self->callbacks.on_imu_zero) {
+                                self->callbacks.on_imu_zero();
                             }
                             return 0;
                         case kIdSaveBtn:
@@ -272,14 +348,6 @@ struct GuiWindow::Impl {
                                 if (self->callbacks.on_save_pcd_as) {
                                     self->callbacks.on_save_pcd_as(chosen_path);
                                 }
-                            }
-                            return 0;
-                        }
-                        case kIdAccumCheck: {
-                            const bool checked =
-                                (SendMessageA(self->accum_check, BM_GETCHECK, 0, 0) == BST_CHECKED);
-                            if (self->callbacks.on_toggle_accumulate) {
-                                self->callbacks.on_toggle_accumulate(checked);
                             }
                             return 0;
                         }
@@ -351,21 +419,11 @@ struct GuiWindow::Impl {
 GuiWindow::~GuiWindow() {
     close();
     if (impl_) {
-        if (impl_->ui_font) {
-            DeleteObject(impl_->ui_font);
-        }
-        if (impl_->mono_font) {
-            DeleteObject(impl_->mono_font);
-        }
-        if (impl_->toolbar_brush) {
-            DeleteObject(impl_->toolbar_brush);
-        }
-        if (impl_->console_header_brush) {
-            DeleteObject(impl_->console_header_brush);
-        }
-        if (impl_->console_bg_brush) {
-            DeleteObject(impl_->console_bg_brush);
-        }
+        if (impl_->ui_font) DeleteObject(impl_->ui_font);
+        if (impl_->mono_font) DeleteObject(impl_->mono_font);
+        if (impl_->toolbar_brush) DeleteObject(impl_->toolbar_brush);
+        if (impl_->console_header_brush) DeleteObject(impl_->console_header_brush);
+        if (impl_->console_bg_brush) DeleteObject(impl_->console_bg_brush);
         delete impl_;
         impl_ = nullptr;
     }
@@ -446,87 +504,151 @@ bool GuiWindow::create(const std::string& title, int width, int height, GuiCallb
         }
     };
 
+    // Row 1: LiDAR & Mapping Mode controls
     int x = 10;
-    const int y = 10;
+    const int y1 = 8;
     const int h = 26;
 
     impl_->port_label = CreateWindowExA(
-        0, "STATIC", "COM Port:", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
-        x, y, 66, h, impl_->main_hwnd, nullptr, hinst, nullptr);
+        0, "STATIC", "LiDAR Port:", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
+        x, y1, 68, h, impl_->main_hwnd, nullptr, hinst, nullptr);
     setUiFont(impl_->port_label);
-    x += 70;
+    x += 72;
 
     impl_->port_combo = CreateWindowExA(
         0, "COMBOBOX", "",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL,
-        x, y, 118, 220, impl_->main_hwnd,
+        x, y1, 174, 220, impl_->main_hwnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdPortCombo)), hinst, nullptr);
     setUiFont(impl_->port_combo);
-    x += 126;
+    x += 180;
 
     impl_->refresh_btn = CreateWindowExA(
         0, "BUTTON", "Refresh",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        x, y, 70, h, impl_->main_hwnd,
+        x, y1, 66, h, impl_->main_hwnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdRefreshBtn)), hinst, nullptr);
     setUiFont(impl_->refresh_btn);
-    x += 76;
+    x += 72;
 
     impl_->connect_btn = CreateWindowExA(
         0, "BUTTON", "Connect",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        x, y, 86, h, impl_->main_hwnd,
+        x, y1, 82, h, impl_->main_hwnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdConnectBtn)), hinst, nullptr);
     setUiFont(impl_->connect_btn);
-    x += 100;
+    x += 94;
+
+    impl_->mode_label = CreateWindowExA(
+        0, "STATIC", "Mode:", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
+        x, y1, 40, h, impl_->main_hwnd, nullptr, hinst, nullptr);
+    setUiFont(impl_->mode_label);
+    x += 44;
+
+    impl_->mode_combo = CreateWindowExA(
+        0, "COMBOBOX", "",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+        x, y1, 148, 220, impl_->main_hwnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdModeCombo)), hinst, nullptr);
+    setUiFont(impl_->mode_combo);
+    SendMessageA(impl_->mode_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Live 360 deg Scan"));
+    SendMessageA(impl_->mode_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Accumulate (Static)"));
+    SendMessageA(impl_->mode_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("2D Moving SLAM"));
+    SendMessageA(impl_->mode_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("3D Tilt-Sweep (IMU)"));
+    SendMessageA(impl_->mode_combo, CB_SETCURSEL, 0, 0);
+    x += 158;
 
     impl_->save_btn = CreateWindowExA(
         0, "BUTTON", "Save PCD",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        x, y, 82, h, impl_->main_hwnd,
+        x, y1, 78, h, impl_->main_hwnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSaveBtn)), hinst, nullptr);
     setUiFont(impl_->save_btn);
-    x += 88;
+    x += 84;
 
     impl_->save_as_btn = CreateWindowExA(
         0, "BUTTON", "Save As...",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        x, y, 80, h, impl_->main_hwnd,
+        x, y1, 76, h, impl_->main_hwnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSaveAsBtn)), hinst, nullptr);
     setUiFont(impl_->save_as_btn);
-    x += 94;
-
-    impl_->accum_check = CreateWindowExA(
-        0, "BUTTON", "Accumulate",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        x, y, 94, h, impl_->main_hwnd,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdAccumCheck)), hinst, nullptr);
-    setUiFont(impl_->accum_check);
-    x += 100;
+    x += 86;
 
     impl_->clear_btn = CreateWindowExA(
-        0, "BUTTON", "Clear",
+        0, "BUTTON", "Clear Map",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        x, y, 60, h, impl_->main_hwnd,
+        x, y1, 78, h, impl_->main_hwnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdClearBtn)), hinst, nullptr);
     setUiFont(impl_->clear_btn);
-    x += 66;
+    x += 84;
 
     impl_->reset_btn = CreateWindowExA(
         0, "BUTTON", "Reset View",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        x, y, 86, h, impl_->main_hwnd,
+        x, y1, 84, h, impl_->main_hwnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdResetBtn)), hinst, nullptr);
     setUiFont(impl_->reset_btn);
-    x += 98;
+    x += 94;
 
     impl_->hex_toggle_check = CreateWindowExA(
         0, "BUTTON", "Hex Console",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        x, y, 102, h, impl_->main_hwnd,
+        x, y1, 98, h, impl_->main_hwnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdHexToggleCheck)), hinst, nullptr);
     setUiFont(impl_->hex_toggle_check);
     SendMessageA(impl_->hex_toggle_check, BM_SETCHECK, BST_CHECKED, 0);
+
+    // Row 2: BNO055 IMU controls
+    int x2 = 10;
+    const int y2 = kToolbarRow1Height + 6;
+
+    impl_->imu_port_label = CreateWindowExA(
+        0, "STATIC", "BNO055 IMU:", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
+        x2, y2, 76, h, impl_->main_hwnd, nullptr, hinst, nullptr);
+    setUiFont(impl_->imu_port_label);
+    x2 += 80;
+
+    impl_->imu_port_combo = CreateWindowExA(
+        0, "COMBOBOX", "",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL,
+        x2, y2, 110, 220, impl_->main_hwnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdImuPortCombo)), hinst, nullptr);
+    setUiFont(impl_->imu_port_combo);
+    x2 += 116;
+
+    impl_->imu_proto_combo = CreateWindowExA(
+        0, "COMBOBOX", "",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+        x2, y2, 140, 160, impl_->main_hwnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdImuProtoCombo)), hinst, nullptr);
+    setUiFont(impl_->imu_proto_combo);
+    SendMessageA(impl_->imu_proto_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("CSV Bridge (115200)"));
+    SendMessageA(impl_->imu_proto_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("BNO055 UART (115200)"));
+    SendMessageA(impl_->imu_proto_combo, CB_SETCURSEL, 0, 0);
+    x2 += 146;
+
+    impl_->imu_connect_btn = CreateWindowExA(
+        0, "BUTTON", "Connect IMU",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        x2, y2, 102, h, impl_->main_hwnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdImuConnectBtn)), hinst, nullptr);
+    setUiFont(impl_->imu_connect_btn);
+    x2 += 108;
+
+    impl_->imu_zero_btn = CreateWindowExA(
+        0, "BUTTON", "Zero IMU",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        x2, y2, 74, h, impl_->main_hwnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdImuZeroBtn)), hinst, nullptr);
+    setUiFont(impl_->imu_zero_btn);
+    x2 += 84;
+
+    impl_->imu_status_x = x2;
+    impl_->imu_status_label = CreateWindowExA(
+        0, "STATIC", "IMU: Disconnected (optional for 2D SLAM, required for 3D Tilt-Sweep)",
+        WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE | SS_LEFTNOWORDWRAP,
+        x2, y2, 500, h, impl_->main_hwnd, nullptr, hinst, nullptr);
+    setUiFont(impl_->imu_status_label);
 
     impl_->viewport_hwnd = CreateWindowExA(
         0,
@@ -534,7 +656,7 @@ bool GuiWindow::create(const std::string& title, int width, int height, GuiCallb
         "",
         WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
         0,
-        kToolbarHeight,
+        kToolbarTotalHeight,
         100,
         100,
         impl_->main_hwnd,
@@ -647,19 +769,16 @@ void GuiWindow::setPortList(const std::vector<std::string>& ports, const std::st
     }
 
     SendMessageA(impl_->port_combo, CB_RESETCONTENT, 0, 0);
-
-    bool found_selected = false;
     int selected_idx = -1;
     for (const auto& p : ports) {
         const LRESULT idx = SendMessageA(
             impl_->port_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(p.c_str()));
         if (!selected_port.empty() && _stricmp(p.c_str(), selected_port.c_str()) == 0) {
-            found_selected = true;
             selected_idx = static_cast<int>(idx);
         }
     }
 
-    if (found_selected && selected_idx >= 0) {
+    if (selected_idx >= 0) {
         SendMessageA(impl_->port_combo, CB_SETCURSEL, static_cast<WPARAM>(selected_idx), 0);
     } else if (!selected_port.empty()) {
         SetWindowTextA(impl_->port_combo, selected_port.c_str());
@@ -671,24 +790,74 @@ void GuiWindow::setPortList(const std::vector<std::string>& ports, const std::st
 }
 
 std::string GuiWindow::selectedPort() const {
-    if (!impl_ || !impl_->port_combo) {
-        return {};
-    }
-    return getComboText(impl_->port_combo);
+    return (impl_ && impl_->port_combo) ? getComboText(impl_->port_combo) : std::string{};
 }
 
 void GuiWindow::setConnectionState(bool connected, const std::string& active_port) {
-    if (!impl_) {
-        return;
-    }
+    if (!impl_) return;
     impl_->connected = connected;
     impl_->active_port = active_port;
     impl_->updateConnectButtonLabel();
 }
 
-void GuiWindow::setAccumulateChecked(bool checked) {
-    if (impl_ && impl_->accum_check) {
-        SendMessageA(impl_->accum_check, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
+void GuiWindow::setImuPortList(const std::vector<std::string>& ports, const std::string& selected_port) {
+    if (!impl_ || !impl_->imu_port_combo) {
+        return;
+    }
+
+    SendMessageA(impl_->imu_port_combo, CB_RESETCONTENT, 0, 0);
+    int selected_idx = -1;
+    for (const auto& p : ports) {
+        const LRESULT idx = SendMessageA(
+            impl_->imu_port_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(p.c_str()));
+        if (!selected_port.empty() && _stricmp(p.c_str(), selected_port.c_str()) == 0) {
+            selected_idx = static_cast<int>(idx);
+        }
+    }
+
+    if (selected_idx >= 0) {
+        SendMessageA(impl_->imu_port_combo, CB_SETCURSEL, static_cast<WPARAM>(selected_idx), 0);
+    } else if (!selected_port.empty()) {
+        SetWindowTextA(impl_->imu_port_combo, selected_port.c_str());
+    } else if (!ports.empty()) {
+        SendMessageA(impl_->imu_port_combo, CB_SETCURSEL, 0, 0);
+    }
+
+    impl_->updateImuConnectButtonLabel();
+}
+
+std::string GuiWindow::selectedImuPort() const {
+    return (impl_ && impl_->imu_port_combo) ? getComboText(impl_->imu_port_combo) : std::string{};
+}
+
+int GuiWindow::selectedImuProtocol() const {
+    if (!impl_ || !impl_->imu_proto_combo) return 0;
+    const LRESULT idx = SendMessageA(impl_->imu_proto_combo, CB_GETCURSEL, 0, 0);
+    return (idx == CB_ERR) ? 0 : static_cast<int>(idx);
+}
+
+void GuiWindow::setImuProtocol(int protocol_index) {
+    if (impl_ && impl_->imu_proto_combo) {
+        SendMessageA(impl_->imu_proto_combo, CB_SETCURSEL, static_cast<WPARAM>(protocol_index), 0);
+    }
+}
+
+void GuiWindow::setImuConnectionState(bool connected, const std::string& active_port) {
+    if (!impl_) return;
+    impl_->imu_connected = connected;
+    impl_->active_imu_port = active_port;
+    impl_->updateImuConnectButtonLabel();
+}
+
+void GuiWindow::setImuStatusText(const std::string& status_text) {
+    if (impl_ && impl_->imu_status_label) {
+        SetWindowTextA(impl_->imu_status_label, status_text.c_str());
+    }
+}
+
+void GuiWindow::setMappingMode(int mode_index) {
+    if (impl_ && impl_->mode_combo) {
+        SendMessageA(impl_->mode_combo, CB_SETCURSEL, static_cast<WPARAM>(mode_index), 0);
     }
 }
 

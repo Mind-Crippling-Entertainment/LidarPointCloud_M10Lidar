@@ -1,6 +1,9 @@
+#include "bno055_imu.hpp"
 #include "gui_window.hpp"
+#include "lidar_mapper.hpp"
 #include "m10_protocol.hpp"
 #include "serial_port.hpp"
+#include "wifi_udp.hpp"
 
 #include <pcl/io/pcd_io.h>
 #include <pcl/point_cloud.h>
@@ -32,6 +35,8 @@
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+constexpr double kDegToRad = kPi / 180.0;
+constexpr double kRadToDeg = 180.0 / kPi;
 constexpr const char* kSimulatedPortLabel = "Simulated";
 
 std::atomic<bool> g_running{true};
@@ -53,34 +58,59 @@ bool equalsIgnoreCase(const std::string& a, const std::string& b) {
     return true;
 }
 
+const char* mappingModeName(m10::MappingMode mode) {
+    switch (mode) {
+        case m10::MappingMode::LiveScan:    return "Live 360 deg Scan";
+        case m10::MappingMode::Accumulate:  return "Accumulate (Static)";
+        case m10::MappingMode::Slam2D:      return "2D Moving SLAM";
+        case m10::MappingMode::TiltSweep3D: return "3D Tilt-Sweep (IMU)";
+    }
+    return "Unknown";
+}
+
 struct AppConfig {
-    std::string port = m10::defaultSerialPort(); // COM3 on Windows, /dev/ttyUSB0 on Linux
+    std::string port = m10::kWifiDefaultDropdownLabel;
+    bool port_specified = false;
     std::uint32_t baud_rate = m10::kDefaultBaudRate; // 460800 bps per M10 PDF Section 2.1
+    bool wifi = true;
+    std::string wifi_bind_ip = m10::kWifiDefaultBindIp;
+    std::uint16_t wifi_udp_port = m10::kWifiDefaultUdpPort;
+    std::string imu_port;
+    m10::ImuProtocol imu_protocol = m10::ImuProtocol::CsvBridge;
+    std::uint32_t imu_baud = 115200;
     std::string output_pcd = "lidar_pointcloud.pcd";
     bool ascii_pcd = false;
-    bool accumulate_mode = false;
+    m10::MappingMode mode = m10::MappingMode::LiveScan;
     bool simulate = false;
     bool no_gui = false;
     std::size_t max_accumulated_points = 200000;
-    std::size_t save_every_scans = 0; // 0 = auto-save on first scan, manual Save/'S', and exit
-    std::size_t max_scans = 0;        // 0 = run indefinitely until window closed / Ctrl+C
+    std::size_t save_every_scans = 0;
+    std::size_t max_scans = 0;
 };
 
 void printUsage(const char* exe_name) {
     std::cout
-        << "LeiShen M10 LiDAR Point Cloud Builder & Visualizer\n"
+        << "LeiShen M10 LiDAR + BNO055 SLAM & 3D Point Cloud Viewer\n"
         << "Usage: " << exe_name << " [options]\n\n"
         << "Options:\n"
-        << "  --port <NAME>           Initial serial port (default: " << m10::defaultSerialPort() << ")\n"
-        << "  --baud <RATE>           Baud rate (default: 460800)\n"
+        << "  --wifi                  Receive M10 + BNO055 over ESP32 Wi-Fi UDP (default: 10.10.1.2:5000)\n"
+        << "  --bind-ip <IP>          Local IPv4 to bind for Wi-Fi UDP (default: 10.10.1.2; fallback 0.0.0.0)\n"
+        << "  --udp-port <PORT>       UDP port to listen on for ESP32 data (default: 5000)\n"
+        << "  --port <NAME>           Serial port (e.g. " << m10::defaultSerialPort()
+        << ") or Wi-Fi spec (e.g. udp://10.10.1.2:5000)\n"
+        << "  --baud <RATE>           LiDAR serial baud rate (default: 460800)\n"
+        << "  --imu-port <NAME>       Optional USB BNO055 IMU serial port (e.g. COM4 or /dev/ttyACM0)\n"
+        << "  --imu-protocol <P>      IMU protocol: csv (Arduino/ESP32) or uart (native BNO055)\n"
+        << "  --imu-baud <RATE>       IMU baud rate (default: 115200)\n"
+        << "  --mode <M>              Mapping mode: live | accumulate | slam2d | tilt3d\n"
+        << "  --accumulate            Shorthand for --mode accumulate\n"
         << "  --output <FILE.pcd>     Output PCL .pcd file path (default: lidar_pointcloud.pcd)\n"
         << "  --ascii                 Save PCD in ASCII format instead of binary\n"
-        << "  --accumulate            Accumulate scans instead of showing single 360-deg frame\n"
-        << "  --max-accumulated <N>   Max points kept in accumulate mode (default: 200000)\n"
+        << "  --max-accumulated <N>   Max points in static accumulate mode (default: 200000)\n"
         << "  --save-every <N>        Auto-save PCD every N completed 360-deg scans\n"
         << "  --max-scans <N>         Stop automatically after N completed 360-deg scans\n"
         << "  --no-gui                Run without visual window (headless capture to PCD)\n"
-        << "  --simulate              Start in simulated M10 serial stream mode\n"
+        << "  --simulate              Start in simulated M10 + BNO055 stream mode\n"
         << "  -h, --help              Show this help message\n";
 }
 
@@ -90,16 +120,51 @@ bool parseArgs(int argc, char** argv, AppConfig& cfg) {
         if (arg == "-h" || arg == "--help") {
             printUsage(argv[0]);
             return false;
+        } else if (arg == "--wifi") {
+            cfg.wifi = true;
+            cfg.port_specified = false;
+        } else if (arg == "--bind-ip" && i + 1 < argc) {
+            cfg.wifi_bind_ip = argv[++i];
+            cfg.wifi = true;
+            cfg.port_specified = false;
+        } else if (arg == "--udp-port" && i + 1 < argc) {
+            cfg.wifi_udp_port = static_cast<std::uint16_t>(std::stoul(argv[++i]));
+            cfg.wifi = true;
+            cfg.port_specified = false;
         } else if (arg == "--port" && i + 1 < argc) {
             cfg.port = argv[++i];
+            cfg.port_specified = true;
+            cfg.wifi = false;
         } else if (arg == "--baud" && i + 1 < argc) {
             cfg.baud_rate = static_cast<std::uint32_t>(std::stoul(argv[++i]));
+        } else if (arg == "--imu-port" && i + 1 < argc) {
+            cfg.imu_port = argv[++i];
+        } else if (arg == "--imu-protocol" && i + 1 < argc) {
+            const std::string p = argv[++i];
+            if (equalsIgnoreCase(p, "uart")) {
+                cfg.imu_protocol = m10::ImuProtocol::NativeUart;
+            } else {
+                cfg.imu_protocol = m10::ImuProtocol::CsvBridge;
+            }
+        } else if (arg == "--imu-baud" && i + 1 < argc) {
+            cfg.imu_baud = static_cast<std::uint32_t>(std::stoul(argv[++i]));
+        } else if (arg == "--mode" && i + 1 < argc) {
+            const std::string m = argv[++i];
+            if (equalsIgnoreCase(m, "accumulate")) {
+                cfg.mode = m10::MappingMode::Accumulate;
+            } else if (equalsIgnoreCase(m, "slam2d") || equalsIgnoreCase(m, "slam")) {
+                cfg.mode = m10::MappingMode::Slam2D;
+            } else if (equalsIgnoreCase(m, "tilt3d") || equalsIgnoreCase(m, "3d")) {
+                cfg.mode = m10::MappingMode::TiltSweep3D;
+            } else {
+                cfg.mode = m10::MappingMode::LiveScan;
+            }
         } else if (arg == "--output" && i + 1 < argc) {
             cfg.output_pcd = argv[++i];
         } else if (arg == "--ascii") {
             cfg.ascii_pcd = true;
         } else if (arg == "--accumulate") {
-            cfg.accumulate_mode = true;
+            cfg.mode = m10::MappingMode::Accumulate;
         } else if (arg == "--max-accumulated" && i + 1 < argc) {
             cfg.max_accumulated_points = static_cast<std::size_t>(std::stoull(argv[++i]));
         } else if (arg == "--save-every" && i + 1 < argc) {
@@ -119,9 +184,8 @@ bool parseArgs(int argc, char** argv, AppConfig& cfg) {
     return true;
 }
 
-// Map distance in meters to an intuitive RGB gradient (cyan -> green -> yellow -> red)
-void distanceToRgb(float dist_m, std::uint8_t& r, std::uint8_t& g, std::uint8_t& b) {
-    const float clamped = std::clamp(dist_m / 10.0f, 0.0f, 1.0f);
+void scalarToRgb(float t_in, std::uint8_t& r, std::uint8_t& g, std::uint8_t& b) {
+    const float clamped = std::clamp(t_in, 0.0f, 1.0f);
     float rf = 0.0f, gf = 0.0f, bf = 0.0f;
 
     if (clamped < 0.33f) {
@@ -158,7 +222,9 @@ pcl::PointCloud<pcl::PointXYZ>::Ptr toPclXyz(const std::vector<m10::LidarPoint>&
     return cloud;
 }
 
-pcl::PointCloud<pcl::PointXYZRGB>::Ptr toPclXyzRgb(const std::vector<m10::LidarPoint>& pts) {
+pcl::PointCloud<pcl::PointXYZRGB>::Ptr toPclXyzRgb(
+    const std::vector<m10::LidarPoint>& pts,
+    bool color_by_height) {
     auto cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
     cloud->points.reserve(pts.size());
     for (const auto& p : pts) {
@@ -166,7 +232,8 @@ pcl::PointCloud<pcl::PointXYZRGB>::Ptr toPclXyzRgb(const std::vector<m10::LidarP
         pt.x = p.x;
         pt.y = p.y;
         pt.z = p.z;
-        distanceToRgb(p.distance_m, pt.r, pt.g, pt.b);
+        const float t = color_by_height ? ((p.z + 1.5f) / 3.5f) : (p.distance_m / 10.0f);
+        scalarToRgb(t, pt.r, pt.g, pt.b);
         cloud->points.push_back(pt);
     }
     cloud->width = static_cast<std::uint32_t>(cloud->points.size());
@@ -207,15 +274,21 @@ bool savePointCloudToPcd(
 }
 
 struct SharedLidarState {
-    static constexpr std::size_t kMaxHexRingBytes = 2048; // 128 lines x 16 bytes/line
+    static constexpr std::size_t kMaxHexRingBytes = 2048;
 
     std::mutex mtx;
     std::vector<m10::LidarPoint> latest_scan;
     std::vector<m10::LidarPoint> accumulated_points;
+    std::vector<m10::LidarPoint> slam_map_points;
+    std::vector<m10::Pose2D> slam_trajectory;
+    m10::SlamStats slam_stats{};
+    std::vector<m10::LidarPoint> tilt3d_points;
+
     std::deque<std::uint8_t> raw_rx_ring;
     std::uint64_t total_rx_bytes = 0;
     std::uint64_t raw_rx_start_offset = 0;
     std::uint64_t hex_revision = 0;
+
     double speed_rpm = 0.0;
     double speed_hz = 0.0;
     std::size_t packet_count = 0;
@@ -223,14 +296,29 @@ struct SharedLidarState {
     std::size_t dropped_bytes = 0;
     std::uint64_t revision = 0;
     bool has_completed_scan = false;
-    bool accumulate_mode = false;
+    m10::MappingMode mode = m10::MappingMode::LiveScan;
     bool connected = false;
     std::string active_port;
     std::string output_pcd = "lidar_pointcloud.pcd";
-    std::string connection_status = "Disconnected — select a COM port and click Connect.";
+    std::string connection_status = "Disconnected — select a LiDAR port and click Connect.";
     std::string last_save_status;
     bool saved_initial_pcd = false;
+    bool reset_mappers_requested = false;
 };
+
+const std::vector<m10::LidarPoint>& activePointsLocked(const SharedLidarState& state) {
+    switch (state.mode) {
+        case m10::MappingMode::LiveScan:
+            return state.latest_scan;
+        case m10::MappingMode::Accumulate:
+            return state.accumulated_points.empty() ? state.latest_scan : state.accumulated_points;
+        case m10::MappingMode::Slam2D:
+            return state.slam_map_points.empty() ? state.latest_scan : state.slam_map_points;
+        case m10::MappingMode::TiltSweep3D:
+            return state.tilt3d_points.empty() ? state.latest_scan : state.tilt3d_points;
+    }
+    return state.latest_scan;
+}
 
 void appendRawRxBytes(SharedLidarState& state, const std::uint8_t* data, std::size_t length) {
     if (data == nullptr || length == 0) {
@@ -261,58 +349,107 @@ void appendRawRxBytes(SharedLidarState& state, const std::uint8_t* data, std::si
     ++state.hex_revision;
 }
 
-// Generates realistic M10 90-byte packets for a 7m x 5m room with two pillars and a moving target
+// Raycasts a realistic virtual 3D room (floor, ceiling, walls, pillars) from an arbitrary
+// moving pose + 3D orientation so all 4 mapping modes (including 2D Moving SLAM and
+// 3D Tilt-Sweep) can be tested live without hardware attached.
 std::array<std::uint8_t, m10::kPacketSize> generateSimulatedPacket(
     int sector_idx,
-    double sim_time_sec) {
+    double sim_time_sec,
+    m10::MappingMode mode,
+    m10::Bno055Worker& imu_worker) {
     const std::uint16_t raw_angle = static_cast<std::uint16_t>((sector_idx % 24) * 1500);
-    const std::uint16_t raw_speed_time = 4200; // ~595.24 RPM / ~10 Hz (PDF example)
+    const std::uint16_t raw_speed_time = 4200; // ~595.24 RPM / ~10 Hz
 
-    std::array<std::uint16_t, m10::kPointsPerPacket> distances{};
+    // Room bounds: x in [-4.5, 4.5], y in [-3.0, 3.0], z in [-1.2, 1.8]
+    constexpr double x_min = -4.5, x_max = 4.5;
+    constexpr double y_min = -3.0, y_max = 3.0;
+    constexpr double z_min = -1.2, z_max = 1.8;
 
-    constexpr double x_min = -3.5, x_max = 3.5;
-    constexpr double y_min = -2.5, y_max = 2.5;
+    // Sensor pose & orientation depend on active mapping mode
+    double sx = 0.0, sy = 0.0, sz = 0.0;
+    double roll_deg = 0.0, pitch_deg = 0.0, yaw_deg = 0.0;
 
-    const double obs_x = 1.4 * std::cos(sim_time_sec * 0.6);
-    const double obs_y = 1.4 * std::sin(sim_time_sec * 0.6);
-    constexpr double obs_r = 0.22;
+    if (mode == m10::MappingMode::Slam2D) {
+        // Walk smoothly along a gentle figure-8 / loop path while turning
+        const double omega = 0.25;
+        sx = 1.6 * std::sin(sim_time_sec * omega);
+        sy = 0.9 * std::sin(sim_time_sec * omega * 2.0);
+        yaw_deg = 25.0 * std::sin(sim_time_sec * 0.35);
+    } else if (mode == m10::MappingMode::TiltSweep3D) {
+        // Nod pitch smoothly from -40 deg to +40 deg while rotating yaw gently
+        pitch_deg = 40.0 * std::sin(sim_time_sec * 0.55);
+        roll_deg = 8.0 * std::sin(sim_time_sec * 0.30);
+        yaw_deg = 15.0 * std::sin(sim_time_sec * 0.20);
+    }
 
-    constexpr double p1_x = -1.6, p1_y = 1.1, p1_r = 0.25;
-    constexpr double p2_x = 1.8, p2_y = -1.2, p2_r = 0.30;
+    const m10::Quaternion sim_q = m10::eulerDegToQuaternion(roll_deg, pitch_deg, yaw_deg);
+    m10::ImuSample sim_imu{};
+    sim_imu.quat = sim_q;
+    sim_imu.roll_deg = roll_deg;
+    sim_imu.pitch_deg = pitch_deg;
+    sim_imu.yaw_deg = yaw_deg;
+    sim_imu.cal_sys = 3;
+    sim_imu.cal_gyro = 3;
+    sim_imu.cal_accel = 3;
+    sim_imu.cal_mag = 3;
+    sim_imu.valid = true;
+    imu_worker.setSimulatedOrientation(sim_imu);
 
-    auto rayCircleHit = [](double dx, double dy, double cx, double cy, double r) -> double {
-        const double b = -(dx * cx + dy * cy);
-        const double c = cx * cx + cy * cy - r * r;
-        const double disc = b * b - c;
-        if (disc < 0.0) {
-            return 1e9;
-        }
-        const double t = -b - std::sqrt(disc);
+    // Three pillars inside the room for rich geometric features
+    struct Pillar { double cx, cy, r; };
+    constexpr Pillar pillars[] = {
+        {-2.0,  1.2, 0.28},
+        { 2.1, -1.1, 0.32},
+        { 0.4,  1.7, 0.24},
+    };
+
+    auto rayCylinderHit = [](double ox, double oy, double dx, double dy,
+                             double cx, double cy, double r) -> double {
+        const double a = dx * dx + dy * dy;
+        if (a < 1e-8) return 1e9;
+        const double fx = ox - cx;
+        const double fy = oy - cy;
+        const double b = 2.0 * (fx * dx + fy * dy);
+        const double c = fx * fx + fy * fy - r * r;
+        const double disc = b * b - 4.0 * a * c;
+        if (disc < 0.0) return 1e9;
+        const double t = (-b - std::sqrt(disc)) / (2.0 * a);
         return (t > 0.05) ? t : 1e9;
     };
 
+    std::array<std::uint16_t, m10::kPointsPerPacket> distances{};
     const double start_deg = static_cast<double>(raw_angle) / 100.0;
+
     for (std::size_t i = 0; i < m10::kPointsPerPacket; ++i) {
-        const double angle_rad = (start_deg + static_cast<double>(i) * m10::kAngleStepDeg) * (kPi / 180.0);
-        const double dx = std::cos(angle_rad);
-        const double dy = std::sin(angle_rad);
+        const double angle_rad = (start_deg + static_cast<double>(i) * m10::kAngleStepDeg) * kDegToRad;
+        const float lx = static_cast<float>(std::cos(angle_rad));
+        const float ly = static_cast<float>(std::sin(angle_rad));
+
+        float wx_f = lx, wy_f = ly, wz_f = 0.0f;
+        m10::rotatePointByQuaternion(sim_q, lx, ly, 0.0f, wx_f, wy_f, wz_f);
+        const double dx = static_cast<double>(wx_f);
+        const double dy = static_cast<double>(wy_f);
+        const double dz = static_cast<double>(wz_f);
 
         double dist = 1e9;
         if (std::abs(dx) > 1e-6) {
-            const double tx = (dx > 0.0 ? x_max : x_min) / dx;
-            if (tx > 0.0) dist = std::min(dist, tx);
+            const double tx = ((dx > 0.0 ? x_max : x_min) - sx) / dx;
+            if (tx > 0.05) dist = std::min(dist, tx);
         }
         if (std::abs(dy) > 1e-6) {
-            const double ty = (dy > 0.0 ? y_max : y_min) / dy;
-            if (ty > 0.0) dist = std::min(dist, ty);
+            const double ty = ((dy > 0.0 ? y_max : y_min) - sy) / dy;
+            if (ty > 0.05) dist = std::min(dist, ty);
+        }
+        if (std::abs(dz) > 1e-6) {
+            const double tz = ((dz > 0.0 ? z_max : z_min) - sz) / dz;
+            if (tz > 0.05) dist = std::min(dist, tz);
         }
 
-        dist = std::min(dist, rayCircleHit(dx, dy, obs_x, obs_y, obs_r));
-        dist = std::min(dist, rayCircleHit(dx, dy, p1_x, p1_y, p1_r));
-        dist = std::min(dist, rayCircleHit(dx, dy, p2_x, p2_y, p2_r));
+        for (const auto& p : pillars) {
+            dist = std::min(dist, rayCylinderHit(sx, sy, dx, dy, p.cx, p.cy, p.r));
+        }
 
-        const auto mm = static_cast<std::uint16_t>(std::clamp(dist * 1000.0, 50.0, 25000.0));
-        distances[i] = mm;
+        distances[i] = static_cast<std::uint16_t>(std::clamp(dist * 1000.0, 50.0, 25000.0));
     }
 
     return m10::serializePacket(raw_angle, raw_speed_time, distances);
@@ -323,12 +460,43 @@ void processPackets(
     const AppConfig& cfg,
     m10::M10StreamParser& parser,
     m10::ScanAccumulator& accumulator,
+    m10::Slam2DMapper& slam2d,
+    m10::Tilt3DMapper& tilt3d,
+    m10::Bno055Worker& imu_worker,
     SharedLidarState& state) {
     if (packets.empty()) {
         return;
     }
 
+    bool need_reset = false;
+    m10::MappingMode current_mode = m10::MappingMode::LiveScan;
+    {
+        std::lock_guard<std::mutex> lock(state.mtx);
+        need_reset = state.reset_mappers_requested;
+        state.reset_mappers_requested = false;
+        current_mode = state.mode;
+    }
+    if (need_reset) {
+        slam2d.reset();
+        tilt3d.reset();
+    }
+
     for (const auto& pkt : packets) {
+        // In 3D Tilt-Sweep mode, transform each 15-deg packet immediately with live BNO055 quaternion
+        if (current_mode == m10::MappingMode::TiltSweep3D) {
+            std::vector<m10::LidarPoint> pkt_pts;
+            m10::packetToPoints(pkt, pkt_pts);
+            const m10::ImuSample imu = imu_worker.latestRelativeSample();
+            tilt3d.addPoints(pkt_pts, imu);
+            std::lock_guard<std::mutex> lock(state.mtx);
+            state.tilt3d_points = tilt3d.mapPoints();
+            state.speed_rpm = pkt.speed_rpm;
+            state.speed_hz = pkt.speed_hz;
+            state.packet_count = parser.parsedPackets();
+            state.dropped_bytes = parser.droppedBytes();
+            ++state.revision;
+        }
+
         std::vector<m10::LidarPoint> completed_scan;
         const bool scan_done = accumulator.addPacket(pkt, completed_scan);
 
@@ -336,8 +504,14 @@ void processPackets(
         std::vector<m10::LidarPoint> snapshot_to_save;
         std::string save_path;
 
+        if (scan_done && current_mode == m10::MappingMode::Slam2D) {
+            const m10::ImuSample imu = imu_worker.latestRelativeSample();
+            slam2d.addScan(completed_scan, imu.valid ? &imu : nullptr);
+        }
+
         {
             std::lock_guard<std::mutex> lock(state.mtx);
+            current_mode = state.mode;
             state.speed_rpm = pkt.speed_rpm;
             state.speed_hz = pkt.speed_hz;
             state.packet_count = parser.parsedPackets();
@@ -348,7 +522,7 @@ void processPackets(
                 state.has_completed_scan = true;
                 state.latest_scan = std::move(completed_scan);
 
-                if (state.accumulate_mode) {
+                if (current_mode == m10::MappingMode::Accumulate) {
                     state.accumulated_points.insert(
                         state.accumulated_points.end(),
                         state.latest_scan.begin(),
@@ -360,6 +534,10 @@ void processPackets(
                             state.accumulated_points.begin(),
                             state.accumulated_points.begin() + static_cast<std::ptrdiff_t>(excess));
                     }
+                } else if (current_mode == m10::MappingMode::Slam2D) {
+                    state.slam_map_points = slam2d.mapPoints();
+                    state.slam_trajectory = slam2d.trajectory();
+                    state.slam_stats = slam2d.stats();
                 }
 
                 const bool hit_first_scan = !state.saved_initial_pcd && cfg.save_every_scans == 0;
@@ -369,8 +547,7 @@ void processPackets(
                     should_auto_save = true;
                     state.saved_initial_pcd = true;
                     save_path = state.output_pcd;
-                    snapshot_to_save = state.accumulate_mode ? state.accumulated_points
-                                                             : state.latest_scan;
+                    snapshot_to_save = activePointsLocked(state);
                 }
 
                 if (cfg.max_scans > 0 && state.scan_count >= cfg.max_scans) {
@@ -393,11 +570,13 @@ void processPackets(
     }
 }
 
-// Manages dynamic connection/disconnection/switching between COM ports (or simulation)
 class LidarAcquisitionWorker {
 public:
-    LidarAcquisitionWorker(const AppConfig& cfg, SharedLidarState& state)
-        : cfg_(cfg), state_(state) {}
+    LidarAcquisitionWorker(
+        const AppConfig& cfg,
+        SharedLidarState& state,
+        m10::Bno055Worker& imu_worker)
+        : cfg_(cfg), state_(state), imu_worker_(imu_worker) {}
 
     ~LidarAcquisitionWorker() {
         stop();
@@ -407,13 +586,45 @@ public:
         stop();
 
         if (port_name.empty()) {
-            out_error = "Please select or enter a COM port name (e.g. COM3).";
+            out_error = "Please select or enter a serial port or Wi-Fi UDP endpoint.";
             setDisconnectedStatus(out_error);
             return false;
         }
 
         const bool is_sim = equalsIgnoreCase(port_name, kSimulatedPortLabel);
-        if (!is_sim) {
+        std::string wifi_bind_ip;
+        std::uint16_t wifi_port = m10::kWifiDefaultUdpPort;
+        const bool is_wifi = !is_sim && m10::parseWifiEndpointSpec(port_name, wifi_bind_ip, wifi_port);
+
+        std::string bound_ip;
+        std::string conn_label;
+        std::string active_label;
+
+        if (is_sim) {
+            std::cout << "Running in simulated M10 + BNO055 mode...\n";
+            active_label = kSimulatedPortLabel;
+            conn_label = "Connected: Simulated M10 + BNO055 Stream (10 Hz)";
+        } else if (is_wifi) {
+            std::cout << "Opening Wi-Fi UDP receiver on " << wifi_bind_ip << ":" << wifi_port
+                      << " (ESP32 AP " << m10::kWifiDefaultApIp << ")...\n";
+            if (!udp_.open(wifi_bind_ip, wifi_port, bound_ip, out_error)) {
+                std::cerr << "Error: " << out_error << "\n";
+                setDisconnectedStatus(out_error);
+                return false;
+            }
+            active_label = port_name;
+            if (bound_ip == wifi_bind_ip) {
+                conn_label = "Connected: WiFi UDP " + bound_ip + ":" + std::to_string(wifi_port) +
+                             " — waiting for ESP32 (" + m10::kWifiDefaultApIp + ")...";
+            } else {
+                conn_label = "Listening: WiFi UDP :" + std::to_string(wifi_port) +
+                             " (0.0.0.0 — join ESP32-M10-LIDAR Wi-Fi for 10.10.1.2)";
+            }
+            std::cout << conn_label << "\n";
+            imu_worker_.setExternalStatus(
+                "WiFi",
+                "IMU (WiFi): Listening on UDP :" + std::to_string(wifi_port) + " for ESP32 BNO055...");
+        } else {
             std::cout << "Opening " << port_name << " at " << cfg_.baud_rate << " bps (8N1)...\n";
             if (!serial_.open(port_name, cfg_.baud_rate, out_error)) {
                 std::cerr << "Error: " << out_error << "\n";
@@ -421,8 +632,8 @@ public:
                 return false;
             }
             std::cout << "Connected to " << port_name << ". Reading M10 point cloud stream...\n";
-        } else {
-            std::cout << "Running in simulated M10 mode (virtual 90-byte protocol stream)...\n";
+            active_label = port_name;
+            conn_label = "Connected: " + port_name + " @ " + std::to_string(cfg_.baud_rate) + " bps (8N1)";
         }
 
         {
@@ -438,32 +649,125 @@ public:
             state_.scan_count = 0;
             state_.dropped_bytes = 0;
             state_.has_completed_scan = false;
+            state_.reset_mappers_requested = true;
             state_.connected = true;
-            state_.active_port = is_sim ? kSimulatedPortLabel : port_name;
-            state_.connection_status = is_sim
-                ? "Connected: Simulated M10 Stream (10 Hz)"
-                : ("Connected: " + port_name + " @ " + std::to_string(cfg_.baud_rate) + " bps (8N1)");
+            state_.active_port = active_label;
+            state_.connection_status = conn_label;
             ++state_.revision;
         }
 
         worker_running_.store(true);
-        worker_thread_ = std::thread([this, is_sim]() {
+        worker_thread_ = std::thread([this, is_sim, is_wifi, wifi_port, bound_ip]() {
             m10::M10StreamParser parser;
             m10::ScanAccumulator accumulator;
+            m10::Slam2DMapper slam2d;
+            m10::Tilt3DMapper tilt3d;
             std::vector<m10::M10Packet> packets;
 
             if (is_sim) {
                 int sector = 0;
                 const auto start_time = std::chrono::steady_clock::now();
                 while (worker_running_.load() && g_running.load()) {
+                    m10::MappingMode cur_mode;
+                    {
+                        std::lock_guard<std::mutex> lock(state_.mtx);
+                        cur_mode = state_.mode;
+                    }
                     const double elapsed =
                         std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time).count();
-                    auto raw_pkt = generateSimulatedPacket(sector++, elapsed);
+                    auto raw_pkt = generateSimulatedPacket(sector++, elapsed, cur_mode, imu_worker_);
                     appendRawRxBytes(state_, raw_pkt.data(), raw_pkt.size());
                     packets.clear();
                     parser.feed(raw_pkt.data(), raw_pkt.size(), packets);
-                    processPackets(packets, cfg_, parser, accumulator, state_);
+                    processPackets(packets, cfg_, parser, accumulator, slam2d, tilt3d, imu_worker_, state_);
                     std::this_thread::sleep_for(std::chrono::milliseconds(4));
+                }
+            } else if (is_wifi) {
+                std::uint8_t rx_buf[2048];
+                std::string sender_ip;
+                std::uint16_t sender_port = 0;
+                std::string err;
+                bool received_lidar_data = false;
+
+                while (worker_running_.load() && g_running.load()) {
+                    const int n = udp_.receive(rx_buf, sizeof(rx_buf), sender_ip, sender_port, err);
+                    if (n < 0) {
+                        std::cerr << "\nWi-Fi UDP read error: " << err << "\n";
+                        std::lock_guard<std::mutex> lock(state_.mtx);
+                        state_.connected = false;
+                        state_.active_port.clear();
+                        state_.connection_status = "Wi-Fi UDP Error: " + err;
+                        ++state_.revision;
+                        break;
+                    }
+                    if (n == 0) {
+                        continue;
+                    }
+
+                    const std::string peer_label = sender_ip.empty() ? std::string("ESP32") : sender_ip;
+                    m10::WifiFrameView frame;
+                    if (m10::parseWifiDatagram(rx_buf, static_cast<std::size_t>(n), frame)) {
+                        if (frame.type == m10::WifiPacketType::LidarRaw && frame.payload_len > 0) {
+                            if (!received_lidar_data) {
+                                received_lidar_data = true;
+                                std::lock_guard<std::mutex> lock(state_.mtx);
+                                state_.connection_status =
+                                    "Connected: WiFi UDP " + bound_ip + ":" + std::to_string(wifi_port) +
+                                    " <- ESP32 (" + peer_label + ")";
+                                ++state_.revision;
+                            }
+                            appendRawRxBytes(state_, frame.payload, frame.payload_len);
+                            packets.clear();
+                            parser.feed(frame.payload, frame.payload_len, packets);
+                            processPackets(packets, cfg_, parser, accumulator, slam2d, tilt3d, imu_worker_, state_);
+                        } else if (frame.type == m10::WifiPacketType::ImuQuat) {
+                            m10::ImuSample imu_sample;
+                            if (m10::parseWifiImuPayload(frame.payload, frame.payload_len, imu_sample)) {
+                                imu_worker_.setExternalOrientation(imu_sample, "WiFi " + peer_label);
+                            }
+                        } else if (frame.type == m10::WifiPacketType::Heartbeat) {
+                            m10::WifiHeartbeat hb;
+                            if (m10::parseWifiHeartbeatPayload(frame.payload, frame.payload_len, hb)) {
+                                if (!hb.bno_ok) {
+                                    imu_worker_.setExternalStatus(
+                                        "WiFi " + peer_label,
+                                        "IMU (WiFi " + peer_label + "): BNO055 not detected on ESP32 I2C");
+                                }
+                                if (!received_lidar_data) {
+                                    std::lock_guard<std::mutex> lock(state_.mtx);
+                                    state_.connection_status =
+                                        "Connected: WiFi UDP " + bound_ip + ":" + std::to_string(wifi_port) +
+                                        " <- ESP32 (" + peer_label + ")" +
+                                        (hb.lidar_active ? "" : " [waiting for M10 UART]");
+                                    ++state_.revision;
+                                }
+                            }
+                        }
+                    } else if (n >= 2 &&
+                               rx_buf[0] == m10::kHeaderByte0 &&
+                               rx_buf[1] == m10::kHeaderByte1) {
+                        // Fallback: raw unframed M10 LiDAR bytes over UDP
+                        if (!received_lidar_data) {
+                            received_lidar_data = true;
+                            std::lock_guard<std::mutex> lock(state_.mtx);
+                            state_.connection_status =
+                                "Connected: WiFi UDP " + bound_ip + ":" + std::to_string(wifi_port) +
+                                " <- " + peer_label + " (raw M10)";
+                            ++state_.revision;
+                        }
+                        appendRawRxBytes(state_, rx_buf, static_cast<std::size_t>(n));
+                        packets.clear();
+                        parser.feed(rx_buf, static_cast<std::size_t>(n), packets);
+                        processPackets(packets, cfg_, parser, accumulator, slam2d, tilt3d, imu_worker_, state_);
+                    } else if (n >= 5) {
+                        // Fallback: ASCII CSV BNO055 datagram ("QUAT,..." or "EULER,...")
+                        m10::ImuSample imu_sample;
+                        if (m10::parseBno055CsvLine(
+                                std::string(reinterpret_cast<const char*>(rx_buf), static_cast<std::size_t>(n)),
+                                imu_sample)) {
+                            imu_worker_.setExternalOrientation(imu_sample, "WiFi " + peer_label);
+                        }
+                    }
                 }
             } else {
                 std::uint8_t rx_buf[4096];
@@ -486,7 +790,7 @@ public:
                     appendRawRxBytes(state_, rx_buf, static_cast<std::size_t>(n));
                     packets.clear();
                     parser.feed(rx_buf, static_cast<std::size_t>(n), packets);
-                    processPackets(packets, cfg_, parser, accumulator, state_);
+                    processPackets(packets, cfg_, parser, accumulator, slam2d, tilt3d, imu_worker_, state_);
                 }
             }
         });
@@ -494,7 +798,7 @@ public:
         return true;
     }
 
-    void disconnect(const std::string& reason = "Disconnected — select a COM port and click Connect.") {
+    void disconnect(const std::string& reason = "Disconnected — select WiFi UDP or a serial port and click Connect.") {
         stop();
         setDisconnectedStatus(reason);
     }
@@ -505,6 +809,8 @@ public:
             worker_thread_.join();
         }
         serial_.close();
+        udp_.close();
+        imu_worker_.clearExternalSource();
     }
 
 private:
@@ -520,14 +826,22 @@ private:
 
     const AppConfig& cfg_;
     SharedLidarState& state_;
+    m10::Bno055Worker& imu_worker_;
     m10::SerialPort serial_;
+    m10::UdpReceiver udp_;
     std::atomic<bool> worker_running_{false};
     std::thread worker_thread_;
 };
 
-std::vector<std::string> buildPortDropdownList(const std::string& preferred_port) {
+std::vector<std::string> buildPortDropdownList(const std::string& preferred_port, bool include_special_sources) {
     std::vector<std::string> ports = m10::enumerateSerialPorts();
-    if (!preferred_port.empty() && !equalsIgnoreCase(preferred_port, kSimulatedPortLabel)) {
+    std::string dummy_ip;
+    std::uint16_t dummy_port = 0;
+    const bool preferred_is_wifi = m10::parseWifiEndpointSpec(preferred_port, dummy_ip, dummy_port);
+
+    if (!preferred_port.empty() &&
+        !equalsIgnoreCase(preferred_port, kSimulatedPortLabel) &&
+        !preferred_is_wifi) {
         const bool already_present = std::any_of(
             ports.begin(), ports.end(),
             [&](const std::string& p) { return equalsIgnoreCase(p, preferred_port); });
@@ -536,7 +850,17 @@ std::vector<std::string> buildPortDropdownList(const std::string& preferred_port
             m10::sortSerialPortNames(ports);
         }
     }
-    ports.push_back(kSimulatedPortLabel);
+
+    if (include_special_sources) {
+        std::vector<std::string> combined;
+        if (preferred_is_wifi && !equalsIgnoreCase(preferred_port, m10::kWifiDefaultDropdownLabel)) {
+            combined.push_back(preferred_port);
+        }
+        combined.push_back(m10::kWifiDefaultDropdownLabel);
+        combined.insert(combined.end(), ports.begin(), ports.end());
+        combined.push_back(kSimulatedPortLabel);
+        return combined;
+    }
     return ports;
 }
 
@@ -579,6 +903,36 @@ void setTopDownCamera(pcl::visualization::PCLVisualizer& viewer) {
         0.0, 1.0, 0.0);
 }
 
+void setIsometric3DCamera(pcl::visualization::PCLVisualizer& viewer) {
+    viewer.setCameraPosition(
+        7.5, -7.5, 5.5,
+        0.0, 0.0, 0.2,
+        0.0, 0.0, 1.0);
+}
+
+std::string formatImuBarText(const m10::Bno055Worker& imu_worker) {
+    if (!imu_worker.isConnected()) {
+        return imu_worker.statusText();
+    }
+    const m10::ImuSample s = imu_worker.latestRelativeSample();
+    if (!s.valid) {
+        return imu_worker.statusText() + " — waiting for orientation...";
+    }
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(1)
+        << "IMU (" << imu_worker.activePort() << "):  "
+        << "Yaw: " << std::showpos << s.yaw_deg << " deg   "
+        << "Pitch: " << s.pitch_deg << " deg   "
+        << "Roll: " << s.roll_deg << " deg   "
+        << std::noshowpos
+        << "Cal(S/G/A/M): "
+        << static_cast<int>(s.cal_sys) << "/"
+        << static_cast<int>(s.cal_gyro) << "/"
+        << static_cast<int>(s.cal_accel) << "/"
+        << static_cast<int>(s.cal_mag);
+    return oss.str();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -590,20 +944,35 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, signalHandler);
 
     SharedLidarState state;
-    state.accumulate_mode = cfg.accumulate_mode;
+    state.mode = cfg.mode;
     state.output_pcd = cfg.output_pcd;
 
-    LidarAcquisitionWorker worker(cfg, state);
+    m10::Bno055Worker imu_worker;
+    if (!cfg.imu_port.empty() && !cfg.simulate) {
+        std::string imu_err;
+        if (!imu_worker.connect(cfg.imu_port, cfg.imu_protocol, cfg.imu_baud, imu_err)) {
+            std::cerr << "IMU Warning: " << imu_err << "\n";
+        }
+    }
 
-    const std::string initial_port = cfg.simulate ? std::string(kSimulatedPortLabel) : cfg.port;
+    LidarAcquisitionWorker worker(cfg, state, imu_worker);
+    std::string initial_port;
+    if (cfg.simulate) {
+        initial_port = kSimulatedPortLabel;
+    } else if (cfg.port_specified) {
+        initial_port = cfg.port;
+    } else {
+        initial_port = m10::formatWifiEndpointLabel(cfg.wifi_bind_ip, cfg.wifi_udp_port);
+    }
 
     if (cfg.no_gui) {
         std::string err;
         if (!worker.connect(initial_port, err)) {
-            std::cerr << "Tip: pass --port COMx to select another port, or --simulate to test.\n";
+            std::cerr << "Tip: pass --port <PORT> to select another port, or --simulate to test.\n";
             return 1;
         }
-        std::cout << "Running in headless (--no-gui) mode. Press Ctrl+C to stop and save PCD.\n";
+        std::cout << "Running in headless (--no-gui) mode [" << mappingModeName(cfg.mode)
+                  << "]. Press Ctrl+C to stop and save PCD.\n";
         while (g_running.load()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
@@ -620,7 +989,7 @@ int main(int argc, char** argv) {
                     state.output_pcd = path_override;
                 }
                 target_path = state.output_pcd;
-                snapshot = state.accumulate_mode ? state.accumulated_points : state.latest_scan;
+                snapshot = activePointsLocked(state);
             }
             std::string status;
             savePointCloudToPcd(target_path, snapshot, cfg.ascii_pcd, status);
@@ -632,24 +1001,56 @@ int main(int argc, char** argv) {
         auto syncGuiTitleAndState = [&]() {
             bool is_conn = false;
             std::string act_port;
+            m10::MappingMode cur_mode;
             {
                 std::lock_guard<std::mutex> lock(state.mtx);
                 is_conn = state.connected;
                 act_port = state.active_port;
+                cur_mode = state.mode;
             }
             gui.setConnectionState(is_conn, act_port);
+            gui.setImuConnectionState(imu_worker.isConnected(), imu_worker.activePort());
             if (is_conn && !act_port.empty()) {
-                gui.setWindowTitle("LeiShen M10 LiDAR Point Cloud Viewer (" + act_port + ")");
+                gui.setWindowTitle(
+                    "LeiShen M10 LiDAR Viewer (" + act_port + ") — " + mappingModeName(cur_mode));
             } else {
-                gui.setWindowTitle("LeiShen M10 LiDAR Point Cloud Viewer (Disconnected)");
+                gui.setWindowTitle("LeiShen M10 LiDAR Viewer (Disconnected)");
             }
+        };
+
+        auto applyModeChange = [&](int mode_idx) {
+            const auto new_mode = static_cast<m10::MappingMode>(std::clamp(mode_idx, 0, 3));
+            {
+                std::lock_guard<std::mutex> lock(state.mtx);
+                state.mode = new_mode;
+                if (new_mode == m10::MappingMode::Accumulate && state.accumulated_points.empty()) {
+                    state.accumulated_points = state.latest_scan;
+                }
+                if (new_mode == m10::MappingMode::Slam2D || new_mode == m10::MappingMode::TiltSweep3D) {
+                    state.reset_mappers_requested = true;
+                    state.slam_map_points.clear();
+                    state.slam_trajectory.clear();
+                    state.tilt3d_points.clear();
+                }
+                ++state.revision;
+            }
+            if (viewer) {
+                if (new_mode == m10::MappingMode::TiltSweep3D) {
+                    setIsometric3DCamera(*viewer);
+                } else {
+                    setTopDownCamera(*viewer);
+                }
+                gui.render();
+            }
+            syncGuiTitleAndState();
         };
 
         m10::GuiCallbacks callbacks;
         callbacks.on_refresh_ports = [&]() {
-            const std::string current = gui.selectedPort();
-            const auto ports = buildPortDropdownList(current);
-            gui.setPortList(ports, current);
+            const std::string cur_lidar = gui.selectedPort();
+            const std::string cur_imu = gui.selectedImuPort();
+            gui.setPortList(buildPortDropdownList(cur_lidar, true), cur_lidar);
+            gui.setImuPortList(buildPortDropdownList(cur_imu, false), cur_imu);
             syncGuiTitleAndState();
         };
         callbacks.on_connect_or_disconnect = [&](const std::string& chosen_port) {
@@ -660,7 +1061,6 @@ int main(int argc, char** argv) {
                 currently_connected = state.connected;
                 current_active = state.active_port;
             }
-
             if (currently_connected && equalsIgnoreCase(chosen_port, current_active)) {
                 worker.disconnect();
             } else {
@@ -669,28 +1069,53 @@ int main(int argc, char** argv) {
             }
             syncGuiTitleAndState();
         };
+        callbacks.on_imu_connect_or_disconnect = [&](const std::string& chosen_imu_port, int proto_idx) {
+            if (imu_worker.isConnected() &&
+                equalsIgnoreCase(chosen_imu_port, imu_worker.activePort())) {
+                imu_worker.disconnect();
+            } else {
+                std::string err;
+                const auto proto = (proto_idx == 1) ? m10::ImuProtocol::NativeUart
+                                                    : m10::ImuProtocol::CsvBridge;
+                imu_worker.connect(chosen_imu_port, proto, cfg.imu_baud, err);
+            }
+            gui.setImuStatusText(formatImuBarText(imu_worker));
+            syncGuiTitleAndState();
+        };
+        callbacks.on_imu_zero = [&]() {
+            imu_worker.tare();
+            gui.setImuStatusText(formatImuBarText(imu_worker));
+        };
+        callbacks.on_mapping_mode_changed = [&](int mode_idx) {
+            applyModeChange(mode_idx);
+        };
         callbacks.on_save_pcd = [&]() {
             triggerSave("");
         };
         callbacks.on_save_pcd_as = [&](const std::string& new_path) {
             triggerSave(new_path);
         };
-        callbacks.on_toggle_accumulate = [&](bool accum) {
-            std::lock_guard<std::mutex> lock(state.mtx);
-            state.accumulate_mode = accum;
-            if (state.accumulate_mode && state.accumulated_points.empty()) {
-                state.accumulated_points = state.latest_scan;
-            }
-            ++state.revision;
-        };
         callbacks.on_clear_points = [&]() {
             std::lock_guard<std::mutex> lock(state.mtx);
             state.accumulated_points.clear();
+            state.slam_map_points.clear();
+            state.slam_trajectory.clear();
+            state.tilt3d_points.clear();
+            state.reset_mappers_requested = true;
             ++state.revision;
         };
         callbacks.on_reset_view = [&]() {
             if (viewer) {
-                setTopDownCamera(*viewer);
+                m10::MappingMode cur_mode;
+                {
+                    std::lock_guard<std::mutex> lock(state.mtx);
+                    cur_mode = state.mode;
+                }
+                if (cur_mode == m10::MappingMode::TiltSweep3D) {
+                    setIsometric3DCamera(*viewer);
+                } else {
+                    setTopDownCamera(*viewer);
+                }
                 gui.render();
             }
         };
@@ -701,18 +1126,28 @@ int main(int argc, char** argv) {
             ++state.hex_revision;
         };
 
-        if (!gui.create("LeiShen M10 LiDAR Point Cloud Viewer", 1280, 840, std::move(callbacks))) {
+        if (!gui.create("LeiShen M10 LiDAR Point Cloud Viewer", 1280, 880, std::move(callbacks))) {
             std::cerr << "Error: Failed to create GUI window.\n";
             return 1;
         }
 
-        // Populate detected serial ports in the toolbar dropdown
-        const auto available_ports = buildPortDropdownList(initial_port);
-        gui.setPortList(available_ports, initial_port);
-        gui.setAccumulateChecked(cfg.accumulate_mode);
+        // Populate detected serial ports in both LiDAR and IMU dropdowns
+        gui.setPortList(buildPortDropdownList(initial_port, true), initial_port);
+        const auto imu_ports = buildPortDropdownList(cfg.imu_port, false);
+        std::string initial_imu_sel = cfg.imu_port;
+        if (initial_imu_sel.empty()) {
+            for (const auto& p : imu_ports) {
+                if (!equalsIgnoreCase(p, initial_port)) {
+                    initial_imu_sel = p;
+                    break;
+                }
+            }
+        }
+        gui.setImuPortList(imu_ports, initial_imu_sel);
+        gui.setImuProtocol(cfg.imu_protocol == m10::ImuProtocol::NativeUart ? 1 : 0);
+        gui.setMappingMode(static_cast<int>(cfg.mode));
         gui.show();
 
-        // Embed PCLVisualizer inside the GUI window's hosted VTK render window
         auto renderer = vtkSmartPointer<vtkRenderer>::New();
         auto render_window = gui.renderWindow();
         auto interactor = gui.interactor();
@@ -724,7 +1159,11 @@ int main(int argc, char** argv) {
 
         viewer->setBackgroundColor(0.06, 0.07, 0.09);
         addReferenceGrid(*viewer);
-        setTopDownCamera(*viewer);
+        if (cfg.mode == m10::MappingMode::TiltSweep3D) {
+            setIsometric3DCamera(*viewer);
+        } else {
+            setTopDownCamera(*viewer);
+        }
 
         auto display_cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
         viewer->addPointCloud<pcl::PointXYZRGB>(display_cloud, "lidar_cloud");
@@ -733,13 +1172,14 @@ int main(int argc, char** argv) {
 
         viewer->addText("Initializing...", 12, 64, 14, 0.92, 0.95, 1.0, "hud_status");
         viewer->addText(
-            "[S] Save PCD   [A] Toggle Accumulate   [C] Clear   [R] Reset Top-Down View   [Q] Save & Quit",
+            "[1-4] Mode  [S] Save PCD  [C] Clear Map  [Z] Zero IMU  [R] Reset View  [Q] Save & Quit",
             12, 14, 13, 0.72, 0.78, 0.85, "hud_controls");
         viewer->addText("", 12, 38, 13, 0.45, 0.95, 0.65, "hud_save");
 
         std::atomic<bool> kb_save_requested{false};
         std::atomic<bool> kb_reset_requested{false};
-        std::atomic<bool> kb_accum_sync_needed{false};
+        std::atomic<bool> kb_zero_imu_requested{false};
+        std::atomic<int> kb_mode_requested{-1};
 
         viewer->registerKeyboardCallback(
             [&](const pcl::visualization::KeyboardEvent& event) {
@@ -749,18 +1189,24 @@ int main(int argc, char** argv) {
                 const std::string key = event.getKeySym();
                 if (key == "s" || key == "S") {
                     kb_save_requested.store(true);
-                } else if (key == "a" || key == "A") {
-                    std::lock_guard<std::mutex> lock(state.mtx);
-                    state.accumulate_mode = !state.accumulate_mode;
-                    if (state.accumulate_mode && state.accumulated_points.empty()) {
-                        state.accumulated_points = state.latest_scan;
-                    }
-                    ++state.revision;
-                    kb_accum_sync_needed.store(true);
+                } else if (key == "1") {
+                    kb_mode_requested.store(0);
+                } else if (key == "2") {
+                    kb_mode_requested.store(1);
+                } else if (key == "3") {
+                    kb_mode_requested.store(2);
+                } else if (key == "4") {
+                    kb_mode_requested.store(3);
                 } else if (key == "c" || key == "C") {
                     std::lock_guard<std::mutex> lock(state.mtx);
                     state.accumulated_points.clear();
+                    state.slam_map_points.clear();
+                    state.slam_trajectory.clear();
+                    state.tilt3d_points.clear();
+                    state.reset_mappers_requested = true;
                     ++state.revision;
+                } else if (key == "z" || key == "Z") {
+                    kb_zero_imu_requested.store(true);
                 } else if (key == "r" || key == "R") {
                     kb_reset_requested.store(true);
                 } else if (key == "q" || key == "Q") {
@@ -768,8 +1214,6 @@ int main(int argc, char** argv) {
                 }
             });
 
-        // Attempt auto-connect to the initial port (default COM3); if unavailable, keep GUI open
-        // so the user can choose another COM port from the dropdown.
         {
             std::string err;
             worker.connect(initial_port, err);
@@ -782,13 +1226,46 @@ int main(int argc, char** argv) {
         std::uint64_t last_rendered_hex_revision = 0;
         std::uint64_t last_rate_rx_bytes = 0;
         double current_rx_kbps = 0.0;
-        auto last_hex_refresh = std::chrono::steady_clock::now() - std::chrono::milliseconds(200);
+        auto last_ui_refresh = std::chrono::steady_clock::now() - std::chrono::milliseconds(200);
         bool last_gui_connected = false;
         std::string last_gui_active_port;
+        std::size_t drawn_traj_segments = 0;
+        bool has_pose_sphere = false;
+
+        auto clearTrajectoryVisuals = [&]() {
+            for (std::size_t i = 0; i < drawn_traj_segments; ++i) {
+                viewer->removeShape("traj_seg_" + std::to_string(i));
+            }
+            drawn_traj_segments = 0;
+            if (has_pose_sphere) {
+                viewer->removeShape("lidar_pose_marker");
+                has_pose_sphere = false;
+            }
+        };
 
         while (g_running.load() && gui.pumpEvents(16)) {
+            const int req_mode = kb_mode_requested.exchange(-1);
+            if (req_mode >= 0) {
+                gui.setMappingMode(req_mode);
+                applyModeChange(req_mode);
+            }
+
+            if (kb_zero_imu_requested.exchange(false)) {
+                imu_worker.tare();
+                gui.setImuStatusText(formatImuBarText(imu_worker));
+            }
+
             if (kb_reset_requested.exchange(false)) {
-                setTopDownCamera(*viewer);
+                m10::MappingMode cur_mode;
+                {
+                    std::lock_guard<std::mutex> lock(state.mtx);
+                    cur_mode = state.mode;
+                }
+                if (cur_mode == m10::MappingMode::TiltSweep3D) {
+                    setIsometric3DCamera(*viewer);
+                } else {
+                    setTopDownCamera(*viewer);
+                }
                 gui.render();
             }
 
@@ -796,22 +1273,15 @@ int main(int argc, char** argv) {
                 triggerSave("");
             }
 
-            if (kb_accum_sync_needed.exchange(false)) {
-                bool accum = false;
-                {
-                    std::lock_guard<std::mutex> lock(state.mtx);
-                    accum = state.accumulate_mode;
-                }
-                gui.setAccumulateChecked(accum);
-            }
-
             std::uint64_t current_rev = 0;
             std::vector<m10::LidarPoint> points_to_draw;
+            std::vector<m10::Pose2D> traj_copy;
+            m10::SlamStats slam_stats_copy{};
             double rpm = 0.0;
             double hz = 0.0;
             std::size_t pkt_cnt = 0;
             std::size_t scan_cnt = 0;
-            bool accum = false;
+            m10::MappingMode cur_mode = m10::MappingMode::LiveScan;
             bool is_conn = false;
             std::string act_port;
             std::string out_pcd;
@@ -822,12 +1292,14 @@ int main(int argc, char** argv) {
                 std::lock_guard<std::mutex> lock(state.mtx);
                 current_rev = state.revision;
                 if (current_rev != last_rendered_revision) {
-                    points_to_draw = state.accumulate_mode ? state.accumulated_points : state.latest_scan;
+                    cur_mode = state.mode;
+                    points_to_draw = activePointsLocked(state);
+                    traj_copy = state.slam_trajectory;
+                    slam_stats_copy = state.slam_stats;
                     rpm = state.speed_rpm;
                     hz = state.speed_hz;
                     pkt_cnt = state.packet_count;
                     scan_cnt = state.scan_count;
-                    accum = state.accumulate_mode;
                     is_conn = state.connected;
                     act_port = state.active_port;
                     out_pcd = state.output_pcd;
@@ -845,8 +1317,40 @@ int main(int argc, char** argv) {
                     syncGuiTitleAndState();
                 }
 
-                display_cloud = toPclXyzRgb(points_to_draw);
+                const bool color_by_height = (cur_mode == m10::MappingMode::TiltSweep3D);
+                display_cloud = toPclXyzRgb(points_to_draw, color_by_height);
                 viewer->updatePointCloud<pcl::PointXYZRGB>(display_cloud, "lidar_cloud");
+
+                // Draw live SLAM trajectory & sensor pose marker when in 2D Moving SLAM mode
+                if (cur_mode == m10::MappingMode::Slam2D && !traj_copy.empty()) {
+                    if (traj_copy.size() < drawn_traj_segments + 1) {
+                        clearTrajectoryVisuals();
+                    }
+                    for (std::size_t i = drawn_traj_segments; i + 1 < traj_copy.size(); ++i) {
+                        const pcl::PointXYZ p0(
+                            static_cast<float>(traj_copy[i].x),
+                            static_cast<float>(traj_copy[i].y), 0.02f);
+                        const pcl::PointXYZ p1(
+                            static_cast<float>(traj_copy[i + 1].x),
+                            static_cast<float>(traj_copy[i + 1].y), 0.02f);
+                        const std::string seg_id = "traj_seg_" + std::to_string(i);
+                        viewer->addLine(p0, p1, 1.0, 0.25, 0.75, seg_id);
+                        viewer->setShapeRenderingProperties(
+                            pcl::visualization::PCL_VISUALIZER_LINE_WIDTH, 2.5, seg_id);
+                    }
+                    drawn_traj_segments = (traj_copy.size() > 0) ? (traj_copy.size() - 1) : 0;
+
+                    const pcl::PointXYZ cur_pos(
+                        static_cast<float>(slam_stats_copy.pose.x),
+                        static_cast<float>(slam_stats_copy.pose.y), 0.04f);
+                    if (has_pose_sphere) {
+                        viewer->removeShape("lidar_pose_marker");
+                    }
+                    viewer->addSphere(cur_pos, 0.08, 1.0, 0.92, 0.2, "lidar_pose_marker");
+                    has_pose_sphere = true;
+                } else if (drawn_traj_segments > 0 || has_pose_sphere) {
+                    clearTrajectoryVisuals();
+                }
 
                 std::ostringstream hud;
                 hud << conn_status << "\n"
@@ -855,8 +1359,18 @@ int main(int argc, char** argv) {
                     << "Points: " << display_cloud->size() << "  |  "
                     << "Scans: " << scan_cnt << "  |  "
                     << "Packets: " << pkt_cnt << "\n"
-                    << "Mode: " << (accum ? "Accumulate" : "Live 360 deg Scan")
-                    << "  |  Output: " << out_pcd;
+                    << "Mode: " << mappingModeName(cur_mode);
+
+                if (cur_mode == m10::MappingMode::Slam2D) {
+                    hud << " (" << (slam_stats_copy.imu_assisted ? "IMU+ICP" : "LiDAR-ICP") << ")"
+                        << "  |  Pose: (" << std::setprecision(2) << slam_stats_copy.pose.x << "m, "
+                        << slam_stats_copy.pose.y << "m, "
+                        << std::setprecision(1) << (slam_stats_copy.pose.yaw_rad * kRadToDeg) << " deg)"
+                        << (slam_stats_copy.tracking_ok ? "" : "  [TRACKING LOST]");
+                } else if (cur_mode == m10::MappingMode::TiltSweep3D && !imu_worker.isConnected()) {
+                    hud << "  [Connect BNO055 IMU above to sweep in 3D]";
+                }
+                hud << "  |  Output: " << out_pcd;
 
                 viewer->updateText(hud.str(), 12, 64, 14, 0.92, 0.95, 1.0, "hud_status");
                 viewer->updateText(save_status, 12, 38, 13, 0.45, 0.95, 0.65, "hud_save");
@@ -864,10 +1378,13 @@ int main(int argc, char** argv) {
                 gui.render();
             }
 
-            // Refresh Hex Console at ~6 Hz so high-speed 460800 bps data stays readable & smooth
+            // Refresh Hex Console & IMU toolbar status at ~6 Hz
             const auto now = std::chrono::steady_clock::now();
-            const double elapsed_sec = std::chrono::duration<double>(now - last_hex_refresh).count();
+            const double elapsed_sec = std::chrono::duration<double>(now - last_ui_refresh).count();
             if (elapsed_sec >= 0.15) {
+                gui.setImuStatusText(formatImuBarText(imu_worker));
+                gui.setImuConnectionState(imu_worker.isConnected(), imu_worker.activePort());
+
                 std::uint64_t cur_hex_rev = 0;
                 std::uint64_t total_rx = 0;
                 std::uint64_t start_off = 0;
@@ -895,11 +1412,14 @@ int main(int argc, char** argv) {
                     current_rx_kbps = 0.0;
                 }
                 last_rate_rx_bytes = total_rx;
-                last_hex_refresh = now;
+                last_ui_refresh = now;
 
                 if (gui.isHexConsoleVisible()) {
+                    std::string tmp_ip;
+                    std::uint16_t tmp_port = 0;
+                    const bool is_wifi_hex = m10::parseWifiEndpointSpec(hex_port, tmp_ip, tmp_port);
                     std::ostringstream hdr;
-                    hdr << "Serial RX Hex Console";
+                    hdr << (is_wifi_hex ? "Wi-Fi UDP RX Hex Console" : "Serial RX Hex Console");
                     if (hex_conn && !hex_port.empty()) {
                         hdr << " (" << hex_port << ")";
                     } else {
@@ -916,8 +1436,8 @@ int main(int argc, char** argv) {
                         last_rendered_hex_revision = cur_hex_rev;
                         if (raw_copy.empty()) {
                             const std::string wait_msg = hex_conn
-                                ? ("Waiting for raw bytes on " + hex_port + "...\r\n")
-                                : "Disconnected. Select a COM port and click Connect to view incoming hex bytes.\r\n";
+                                ? ("Waiting for raw M10 bytes on " + hex_port + "...\r\n")
+                                : "Disconnected. Select WiFi UDP (10.10.1.2:5000) or a COM port and click Connect.\r\n";
                             gui.setHexConsoleText(wait_msg, false);
                         } else {
                             gui.setHexConsoleText(
@@ -931,7 +1451,6 @@ int main(int argc, char** argv) {
 
         g_running.store(false);
 
-        // Tear down VTK / OpenGL objects cleanly before destroying the host window
         viewer.reset();
         interactor = nullptr;
         render_window = nullptr;
@@ -939,16 +1458,14 @@ int main(int argc, char** argv) {
     }
 
     worker.stop();
+    imu_worker.stop();
 
-    // Save final point cloud on exit if we received points
     std::vector<m10::LidarPoint> final_points;
     std::string final_path;
     {
         std::lock_guard<std::mutex> lock(state.mtx);
         final_path = state.output_pcd;
-        final_points = (state.accumulate_mode && !state.accumulated_points.empty())
-            ? state.accumulated_points
-            : state.latest_scan;
+        final_points = activePointsLocked(state);
     }
 
     if (!final_points.empty()) {

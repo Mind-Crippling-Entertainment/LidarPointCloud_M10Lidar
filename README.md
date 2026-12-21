@@ -1,19 +1,106 @@
-# LeiShen M10 LiDAR Point Cloud Builder & Visualizer
+# LeiShen M10 LiDAR + BNO055 SLAM & 3D Point Cloud Viewer
 
-Cross-platform C++17 application (Windows & Linux) that reads raw serial packets from a **LeiShen M10 LiDAR**, converts the 360° scan into a **Point Cloud Library (PCL)** `.pcd` file, and renders live LiDAR readings in an interactive 3D/2D `PCLVisualizer` window with a live serial RX hex console.
+Cross-platform C++17 application (Windows & Linux) + **ESP32 DevKit v1 Wi-Fi Access Point firmware** that streams data from a **LeiShen M10 LiDAR** and **Bosch BNO055 9-DOF IMU** over Wi-Fi UDP (or direct USB serial), builds **Point Cloud Library (PCL)** `.pcd` files, and visualizes live scans, **2D Moving SLAM floorplan maps**, and **3D Tilt-Sweep clouds** alongside a live RX Hex Console.
+
+---
+
+## Wireless ESP32 DevKit v1 Setup (Wi-Fi AP: `10.10.1.1` → `10.10.1.2`)
+
+The PlatformIO project in [firmware/ESP32-3D-LIDAR](firmware/ESP32-3D-LIDAR) turns a **DOIT ESP32 DEVKIT V1** into a standalone Wi-Fi Access Point that reads both the **LeiShen M10 LiDAR** (`UART2 @ 460800 bps`) and **Bosch BNO055 IMU** (`I2C @ 100 kHz, 100 Hz NDOF`) and streams them over UDP to your PC.
+
+### 1. Hardware Wiring (ESP32 DevKit v1)
+
+| Component | Pin | ESP32 DevKit v1 Pin | Notes |
+| :--- | :--- | :--- | :--- |
+| **M10 LiDAR** | `TX` | **`GPIO 16` (`RX2`)** | `460800` bps, `8N1`, 3.3V TTL |
+| **M10 LiDAR** | `RX` | **`GPIO 17` (`TX2`)** | Optional |
+| **M10 LiDAR** | `5V` / `GND` | External `5V` + shared `GND` | Power M10 from a dedicated 5V rail |
+| **BNO055 IMU** | `VIN` | **`3V3`** | Keep `PS0 = GND`, `PS1 = GND` (I2C mode) |
+| **BNO055 IMU** | `GND` | **`GND`** | Common ground with ESP32 & M10 |
+| **BNO055 IMU** | `SDA` | **`GPIO 21`** | Default ESP32 I2C SDA |
+| **BNO055 IMU** | `SCL` | **`GPIO 22`** | Default ESP32 I2C SCL (auto-detects `0x28` or `0x29`) |
+
+### 2. Flash the ESP32 Firmware (PlatformIO)
+
+```bash
+cd firmware/ESP32-3D-LIDAR
+pio run --target upload
+pio device monitor --baud 115200
+```
+
+### 3. Connect Your PC to the ESP32 Wi-Fi & Launch the GUI
+
+- **Wi-Fi SSID**: `ESP32-M10-LIDAR`
+- **Wi-Fi Password**: `lidar1234`
+- **ESP32 AP IP**: `10.10.1.1` (Subnet `255.255.255.0`)
+- **PC IP**: `10.10.1.2` (assigned automatically as the first DHCP client by the ESP32 SoftAP, or set statically)
+- **UDP Stream**: `10.10.1.1` → `10.10.1.2:5000` (carries both raw M10 LiDAR frames and 100 Hz BNO055 quaternions)
+
+Launch `m10_lidar_viewer` (it defaults to **`WiFi UDP (10.10.1.2:5000)`**, or pass `--wifi` / `--udp-port 5000`). Both the M10 point cloud and the BNO055 orientation bar will activate automatically — click **`Zero IMU`** once level and switch **`Mode`** to **`2D Moving SLAM`** or **`3D Tilt-Sweep (IMU)`**.
+
+> **Windows Firewall Note:** If prompted by Windows Defender Firewall on first launch, allow `m10_lidar_viewer.exe` on Private/Public networks so incoming UDP packets on port `5000` are accepted.
+
+---
+
+## Mapping Modes (Selectable in GUI or via `--mode`)
+
+1. **Live 360° Scan (`--mode live`)**: Shows the latest single 360° revolution in local coordinates.
+2. **Accumulate (Static) (`--mode accumulate`)**: Accumulates scans in place without pose tracking.
+3. **2D Moving SLAM (`--mode slam2d`)**: Walk or roll the LiDAR while keeping it roughly level. Uses PCL 2D scan-to-map ICP (`TransformationEstimation2D`) + 3 cm `VoxelGrid` map fusion, renders your live **trajectory path** (magenta) and **current sensor pose** (yellow sphere), and automatically uses **BNO055 yaw & tilt leveling** when connected (or LiDAR-only ICP when no IMU is attached).
+4. **3D Tilt-Sweep (IMU) (`--mode tilt3d`)**: Connect a BNO055 rigidly to the M10 and smoothly tilt/nod/rotate the assembly to sweep a full **3D point cloud** colored by height (`Z`).
+
+---
+
+## BNO055 Wiring & Firmware Setup
+
+Mount the **BNO055** rigidly to the M10 LiDAR base (ideally with the BNO055 `+X` axis aligned to the LiDAR's `0°` forward mark and `+Z` pointing up). Choose **either** connection method below — both are supported directly in the GUI's **BNO055 IMU** bar:
+
+### Option 1 (Recommended): Arduino / ESP32 / RP2040 USB Serial Bridge
+
+1. **Wire BNO055 over I2C** (leave `PS0` and `PS1` LOW / unconnected on most breakouts):
+
+   | BNO055 Pin | Arduino Uno / Nano | ESP32 | Raspberry Pi Pico |
+   | :--- | :--- | :--- | :--- |
+   | `VIN` | `5V` or `3.3V` | `3.3V` | `3V3` |
+   | `GND` | `GND` | `GND` | `GND` |
+   | `SDA` | `A4` | `GPIO 21` | `GP4` |
+   | `SCL` | `A5` | `GPIO 22` | `GP5` |
+
+2. **Install the Arduino Library**: In Arduino IDE -> Library Manager, install **`Adafruit BNO055`** (and its dependency `Adafruit Unified Sensor`).
+3. **Upload the Bridge Sketch**: Open and flash [firmware/bno055_serial_bridge/bno055_serial_bridge.ino](firmware/bno055_serial_bridge/bno055_serial_bridge.ino). It streams fused 9-DOF NDOF quaternions + calibration status at `115200` bps (`100 Hz`):
+   ```text
+   QUAT,<w>,<x>,<y>,<z>,<cal_sys>,<cal_gyro>,<cal_accel>,<cal_mag>
+   ```
+4. **Connect in the Viewer**: Select the Arduino/ESP32 port in the **`BNO055 IMU`** dropdown, leave protocol on **`CSV Bridge (115200)`**, click **`Connect IMU`**, then click **`Zero IMU`** once level.
+
+### Option 2 (No Microcontroller): Direct USB-to-UART Adapter (CP2102 / FTDI / CH340)
+
+The BNO055 includes a built-in `115200` bps UART mode when `PS1` is pulled HIGH:
+
+| BNO055 Pin | Connect To |
+| :--- | :--- |
+| `VIN` | `3.3V` (use a 3.3V logic USB-UART adapter!) |
+| `GND` | `GND` |
+| `PS1` | **`3.3V` (HIGH)** — enables UART mode |
+| `PS0` | **`GND` (LOW)** |
+| `SDA` *(UART RX)* | USB-UART **`TX`** |
+| `SCL` *(UART TX)* | USB-UART **`RX`** |
+
+In the viewer's **`BNO055 IMU`** bar, pick the adapter's serial port, switch protocol to **`BNO055 UART (115200)`**, and click **`Connect IMU`**.
+
+> **Calibration Tip:** Move the BNO055 gently in a figure-8 and hold it still for a second until `Cal(S/G/A/M)` in the IMU bar climbs toward `3/3/3/3`, then click **`Zero IMU`** before starting a sweep or SLAM run.
+
+---
 
 ## Protocol Implementation (`M10 Data output protocal V1.0.pdf`)
 
-- **Serial Port**: `COM3` on Windows / `/dev/ttyUSB0` on Linux (selectable in the GUI or via `--port`), `460800` bps, `8` data bits, `NONE` parity, `1` stop bit (`8N1`).
+- **LiDAR Serial Port**: `COM3` on Windows / `/dev/ttyUSB0` on Linux (selectable in the GUI or via `--port`), `460800` bps, `8N1`.
 - **Frame Format** (auto-detects both **90-byte** PDF V1.0 frames and **92-byte** hardware frames ending with `0xFA 0xFB`, big-endian):
   - `Byte_0..1`: Frame header `0xA5 0x5A`
-  - `Byte_2..3`: `angle_CodedDisc` in hundredths of a degree (`0..36000`, incrementing every `15°`)
-  - `Byte_4..5`: `speed` time count; motor speed `RPM = 2500000 / time` (`Hz = RPM / 60`)
-  - `Byte_6..89`: `Distance_1..Distance_42` (42 distances in millimeters across the `15°` sector, `15° / 42` per point)
+  - `Byte_2..3`: `angle_CodedDisc` in hundredths of a degree (`0..36000`, stepping every `15°`)
+  - `Byte_4..5`: `speed` time count; `RPM = 2500000 / time` (`Hz = RPM / 60`)
+  - `Byte_6..89`: `Distance_1..Distance_42` (42 distances in millimeters across `15°`, `15° / 42` per point)
   - `Byte_90..91` *(optional)*: Frame tail `0xFA 0xFB`
-- **Cartesian Mapping**:
-  - `distance_m = distance_mm / 1000.0`
-  - `x = distance_m * cos(angle_rad)`, `y = distance_m * sin(angle_rad)`, `z = 0.0`
 
 ---
 
@@ -21,7 +108,7 @@ Cross-platform C++17 application (Windows & Linux) that reads raw serial packets
 
 ### 1. Install Dependencies
 
-On Ubuntu / Debian (tested on Ubuntu 26.04 with PCL 1.15, VTK 9.5, and Qt 6; Qt 5 is also automatically detected on older Ubuntu releases):
+Tested on Ubuntu 26.04 with PCL 1.15, VTK 9.5, and Qt 6 (Qt 5 is also auto-detected on older Ubuntu releases):
 
 ```bash
 sudo apt-get update
@@ -34,7 +121,7 @@ sudo apt-get install -y \
     libvtk9-qt-dev \
     qt6-base-dev
 ```
-*(If your distro's `libvtk9-qt-dev` links against Qt 5 instead of Qt 6, install `qtbase5-dev` instead of `qt6-base-dev` — `CMakeLists.txt` automatically detects whichever is installed.)*
+*(On distros where `libvtk9-qt-dev` links against Qt 5, install `qtbase5-dev` instead of `qt6-base-dev`.)*
 
 ### 2. Build Using the Linux Build Script
 
@@ -48,12 +135,9 @@ chmod +x build_linux.sh
 ./build_linux.sh --install-deps
 ```
 
-Common script options:
+Script options:
 - `--build-dir <DIR>`: Custom build directory (default: `./build-linux`). **WSL2 tip:** if your repo is on `/mnt/c` or `/mnt/i`, pass `--build-dir /tmp/m10-build` for much faster builds on native Linux ext4.
-- `--build-type <Release|Debug>`: Select CMake build type (default: `Release`).
-- `--clean`: Wipe the build directory before configuring.
-- `--no-test`: Skip running `ctest` after compiling.
-- `-j <N>`: Set parallel build jobs.
+- `--build-type <Release|Debug>`, `--clean`, `--no-test`, `-j <N>`.
 
 ### 3. Manual CMake Build (Linux)
 
@@ -65,26 +149,22 @@ ctest --test-dir build-linux --output-on-failure
 
 ### 4. Run on Linux
 
-Grant your user serial port access once (log out and back in after running):
+Grant serial port access once (log out and back in after running):
 
 ```bash
 sudo usermod -aG dialout "$USER"
 ```
 
-Then run the viewer:
-
 ```bash
-# Read from /dev/ttyUSB0 (460800 8N1), open Qt+VTK visualizer, and save lidar_pointcloud.pcd
-./build-linux/m10_lidar_viewer --port /dev/ttyUSB0
+# Live LiDAR + BNO055 2D Moving SLAM
+./build-linux/m10_lidar_viewer --port /dev/ttyUSB0 --imu-port /dev/ttyACM0 --mode slam2d
 
-# Preview the GUI & PCD output with simulated M10 packets (no hardware needed)
-./build-linux/m10_lidar_viewer --simulate
-
-# Headless capture to ASCII PCD
-./build-linux/m10_lidar_viewer --port /dev/ttyUSB0 --no-gui --max-scans 5 --output scan.pcd --ascii
+# Preview 2D Moving SLAM or 3D Tilt-Sweep without hardware attached
+./build-linux/m10_lidar_viewer --simulate --mode slam2d
+./build-linux/m10_lidar_viewer --simulate --mode tilt3d
 ```
 
-> **WSL2 Note:** WSLg supports running the Qt+VTK GUI window directly. To access a physical USB LiDAR inside WSL2, attach the USB-to-serial adapter using [`usbipd-win`](https://learn.microsoft.com/windows/wsl/connect-usb) so it appears as `/dev/ttyUSB0`.
+> **WSL2 Note:** WSLg supports running the Qt+VTK GUI window directly. To access physical USB devices inside WSL2, attach them with [`usbipd-win`](https://learn.microsoft.com/windows/wsl/connect-usb) so they appear as `/dev/ttyUSB*` or `/dev/ttyACM*`.
 
 ---
 
@@ -101,24 +181,21 @@ cmd /c "`"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Bui
 
 ### Run on Windows
 
-Default mode opens `COM3` at `460800` bps, launches the Win32 + PCL visual window, and writes `lidar_pointcloud.pcd`:
-
 ```powershell
+# Default: listens on WiFi UDP (10.10.1.2:5000) for ESP32 M10 + BNO055 stream
 .\build\m10_lidar_viewer.exe
 
-# Save ASCII PCD instead of binary, custom output path
-.\build\m10_lidar_viewer.exe --port COM3 --output scan.pcd --ascii
+# Explicit Wi-Fi UDP mode (optional custom port)
+.\build\m10_lidar_viewer.exe --wifi --mode tilt3d
 
-# Accumulate multiple 360-degree scans into a denser cloud
-.\build\m10_lidar_viewer.exe --accumulate --save-every 10 --output room.pcd
+# Direct USB serial mode: opens COM3 (460800 8N1) with BNO055 on COM4
+.\build\m10_lidar_viewer.exe --port COM3 --imu-port COM4 --mode slam2d
 
-# Preview the visual window & PCD generation without hardware attached
-.\build\m10_lidar_viewer.exe --simulate
-```
+# Preview moving 2D SLAM or 3D Tilt-Sweep before wiring hardware
+.\build\m10_lidar_viewer.exe --simulate --mode slam2d
+.\build\m10_lidar_viewer.exe --simulate --mode tilt3d
 
-Run protocol & PCD round-trip unit tests:
-
-```powershell
+# Run all unit tests
 .\build\test_m10_protocol.exe
 ```
 
@@ -126,24 +203,23 @@ Run protocol & PCD round-trip unit tests:
 
 ## Visualizer Window Controls
 
-**Top Toolbar:**
-- **Port dropdown**: Select any detected serial port (`COMx` on Windows, `/dev/ttyUSB*` / `/dev/ttyACM*` on Linux), type one manually, or choose `Simulated`
-- **`Refresh`**: Re-scan serial ports after plugging in or unplugging the LiDAR
-- **`Connect` / `Disconnect`**: Connect to the selected serial port (`460800` 8N1), switch ports at runtime, or disconnect
-- **`Save PCD`** / **`Save As...`**: Save the current point cloud immediately or choose a custom `.pcd` output path
-- **`Accumulate`** / **`Clear`** / **`Reset View`**: Toggle scan accumulation, clear points, or reset to top-down 2D view
-- **`Hex Console`**: Show/hide the docked bottom Serial RX Hex Console
+**Row 1 (LiDAR & Mapping):**
+- **`LiDAR Port`** dropdown + **`Refresh`** + **`Connect` / `Disconnect`**
+- **`Mode`** dropdown: `Live 360 deg Scan`, `Accumulate (Static)`, `2D Moving SLAM`, `3D Tilt-Sweep (IMU)`
+- **`Save PCD`** / **`Save As...`** / **`Clear Map`** / **`Reset View`** / **`Hex Console`** toggle
+
+**Row 2 (BNO055 IMU):**
+- **`BNO055 IMU`** port dropdown + protocol selector (`CSV Bridge (115200)` / `BNO055 UART (115200)`)
+- **`Connect IMU` / `Disconnect IMU`** + **`Zero IMU`** + live `Yaw / Pitch / Roll` & `Cal(S/G/A/M)` readout
 
 **Bottom Serial RX Hex Console:**
-- Displays raw bytes received directly from the selected serial port in 16-byte hex + ASCII rows (`offset: hex bytes |ASCII|`), making `A5 5A` headers and packet bytes easy to verify.
-- Shows live total received bytes (`Total RX`) and throughput (`KB/s`).
-- **`Pause` / `Resume`**: Freeze the console output to inspect or copy bytes (`Ctrl+C`) without stopping LiDAR capture.
-- **`Clear Log`**: Clear the current console buffer.
+- Live raw hex + ASCII dump of incoming LiDAR serial bytes, `Total RX`, `KB/s`, **`Pause` / `Resume`**, and **`Clear Log`**.
 
 **Viewport Keyboard & Mouse Shortcuts:**
-- **`S`**: Save current point cloud immediately to the `.pcd` file
-- **`A`**: Toggle between **Live 360° Scan** and **Accumulate** mode
-- **`C`**: Clear accumulated points
-- **`R`**: Reset camera to top-down 2D view centered on the LiDAR
+- **`1`–`4`**: Switch mapping mode (`1` Live, `2` Accumulate, `3` 2D Moving SLAM, `4` 3D Tilt-Sweep)
+- **`S`**: Save current point cloud / map to `.pcd`
+- **`C`**: Clear current map / trajectory
+- **`Z`**: Zero / tare BNO055 orientation
+- **`R`**: Reset camera (top-down for 2D modes, 3D isometric for 3D Tilt-Sweep)
 - **`Q`** (or close window): Save final `.pcd` file and exit
 - **Mouse**: Left-drag to rotate, middle-drag/Shift+drag to pan, scroll to zoom

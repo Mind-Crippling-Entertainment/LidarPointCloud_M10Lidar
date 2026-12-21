@@ -35,6 +35,9 @@ public:
     // A return value of 0 indicates a read timeout with no bytes currently available.
     int read(std::uint8_t* buffer, std::size_t max_bytes, std::string& out_error);
 
+    // Writes length bytes to the open serial port. Returns bytes written, or -1 on error.
+    int write(const std::uint8_t* data, std::size_t length, std::string& out_error);
+
 private:
 #ifdef _WIN32
     void* handle_ = nullptr; // Win32 HANDLE (stored as void* to keep windows.h out of header)
