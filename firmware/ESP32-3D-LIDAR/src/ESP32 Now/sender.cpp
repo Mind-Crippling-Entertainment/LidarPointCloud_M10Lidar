@@ -42,7 +42,7 @@
 // Paste your RECEIVER ESP32's MAC address here (format "AA:BB:CC:DD:EE:FF").
 // Leave as "FF:FF:FF:FF:FF:FF" to broadcast to any receiver on ESPNOW_CHANNEL.
 // ============================================================================
-static const char* RECEIVER_MAC_STR = "FF:FF:FF:FF:FF:FF";
+static const char* RECEIVER_MAC_STR = "20:50:0D:E6:DD:30";
 static const uint8_t ESPNOW_CHANNEL = 1; // Must match receiver.cpp (1..13)
 
 namespace {

@@ -72,6 +72,30 @@
                 "clear": true
             },
             "problemMatcher": []
+        },
+        {
+            "label": "Pair & Upload ESP-NOW Boards (Sender + Receiver)",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/scripts/pio_active.ps1",
+                "-File",
+                "src/ESP32 Now/sender.cpp",
+                "-Target",
+                "upload",
+                "-ForcePair"
+            ],
+            "group": "build",
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "clear": true
+            },
+            "problemMatcher": []
         }
     ]
 }

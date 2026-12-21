@@ -5,6 +5,10 @@ param(
     [ValidateSet("build", "upload", "upload-monitor")]
     [string]$Target = "upload",
 
+    [switch]$ForcePair,
+
+    [switch]$SkipMacSync,
+
     [switch]$DryRun
 )
 
@@ -68,5 +72,15 @@ if (-not $pioExe) {
     exit 1
 }
 
-& $pioExe @pioArgs
-exit $LASTEXITCODE
+$prevForce = $env:ESPNOW_FORCE_PAIR
+$prevSkip = $env:ESPNOW_SKIP_MAC_SYNC
+try {
+    if ($ForcePair) { $env:ESPNOW_FORCE_PAIR = "1" }
+    if ($SkipMacSync) { $env:ESPNOW_SKIP_MAC_SYNC = "1" }
+    & $pioExe @pioArgs
+    $exitCode = $LASTEXITCODE
+} finally {
+    $env:ESPNOW_FORCE_PAIR = $prevForce
+    $env:ESPNOW_SKIP_MAC_SYNC = $prevSkip
+}
+exit $exitCode

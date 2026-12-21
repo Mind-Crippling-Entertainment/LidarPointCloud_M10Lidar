@@ -37,9 +37,12 @@ pio run -e espnow-sender --target upload
 ### ESP-NOW Mode (`firmware/ESP32-3D-LIDAR/src/ESP32 Now/`)
 
 For ultra-low-latency point-to-point wireless streaming without switching your PC's Wi-Fi network:
-1. **Receiver ESP32** (`src/ESP32 Now/receiver.cpp`, env `espnow-receiver`): Plug into your PC via USB, flash it, and open Serial Monitor (`460800` bps) briefly to copy its MAC address (printed on boot as `# ESP-NOW Receiver MAC: XX:XX:XX:XX:XX:XX`). Optionally paste your Sender's MAC into `SENDER_MAC_STR` (or leave `"FF:FF:FF:FF:FF:FF"` to accept any sender).
-2. **Sender ESP32** (`src/ESP32 Now/sender.cpp`, env `espnow-sender`): Wire the M10 LiDAR (`GPIO 16/17`) and BNO055 (`GPIO 21/22`), paste the Receiver's MAC into `RECEIVER_MAC_STR` at the top of `sender.cpp`, and flash it.
-3. **Desktop GUI**: Select the Receiver ESP32's COM port in **`LiDAR Port`** and click **`Connect`** (or launch `m10_lidar_viewer --port COMx`). The viewer automatically detects the ESP-NOW USB bridge stream and activates **both** the M10 point cloud and the BNO055 IMU over that single USB cable!
+1. **Automatic MAC Pairing & Flashing** (runs automatically before compiling/uploading `espnow-sender` or `espnow-receiver`; skipped for `esp32-wifi`):
+   - **Two ESP32s plugged in at once (Fully Automatic):** Plug both boards into USB and run PlatformIO Upload (or VS Code Task **`Pair & Upload ESP-NOW Boards (Sender + Receiver)`**). `scripts/espnow_mac_sync.py` runs `esptool.py read_mac` on both boards, writes the Receiver's MAC into `sender.cpp` (`RECEIVER_MAC_STR`) and the Sender's MAC into `receiver.cpp` (`SENDER_MAC_STR`), and compiles & flashes both boards to their respective COM ports automatically.
+   - **One ESP32 plugged in at a time (Guided):** Plug in Board 1 and click Upload. The script reads Board 1's MAC via `esptool.py read_mac`, writes it into the opposite sketch, prompts you to plug in Board 2, reads Board 2's MAC, writes it into Board 1's sketch, flashes Board 2 while connected, and then prompts you to plug Board 1 back in to flash Board 1.
+   - *(Optional)* Set `ESPNOW_SKIP_MAC_SYNC=1` (or pass `-SkipMacSync` to `scripts/pio_active.ps1`) to bypass auto-pairing on a single-board re-flash.
+2. **Sender Wiring**: Wire the M10 LiDAR (`GPIO 16/17`) and BNO055 (`GPIO 21/22`) to the Sender ESP32.
+3. **Desktop GUI**: Plug the Receiver ESP32 into your PC, select its COM port in **`LiDAR Port`**, and click **`Connect`** (or launch `m10_lidar_viewer --port COMx`). The viewer automatically detects the ESP-NOW USB bridge stream and activates **both** the M10 point cloud and the BNO055 IMU over that single USB cable!
 
 ### 3. Connect Your PC to the ESP32 Wi-Fi & Launch the GUI
 

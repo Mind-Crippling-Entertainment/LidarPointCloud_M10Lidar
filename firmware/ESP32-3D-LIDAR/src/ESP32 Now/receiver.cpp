@@ -33,7 +33,7 @@
 // or paste your SENDER ESP32's MAC address here (format "AA:BB:CC:DD:EE:FF")
 // to filter incoming packets to only that sender.
 // ============================================================================
-static const char* SENDER_MAC_STR = "FF:FF:FF:FF:FF:FF";
+static const char* SENDER_MAC_STR = "58:2A:BD:D4:CC:74";
 static const uint8_t ESPNOW_CHANNEL = 1; // Must match sender.cpp (1..13)
 
 namespace {
