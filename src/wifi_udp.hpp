@@ -18,9 +18,12 @@ inline constexpr const char* kWifiDefaultDropdownLabel = "WiFi UDP (10.10.1.2:50
 // Wire protocol constants (matches firmware/ESP32-3D-LIDAR/src/main.cpp)
 inline constexpr std::uint8_t kWifiFrameMagic0 = 0x4D; // 'M'
 inline constexpr std::uint8_t kWifiFrameMagic1 = 0x31; // '1'
+inline constexpr std::uint8_t kSerialBridgeSync0 = 0xAA;
+inline constexpr std::uint8_t kSerialBridgeSync1 = 0x55;
 inline constexpr std::size_t kWifiFrameHeaderSize = 8;
 inline constexpr std::size_t kWifiImuPayloadSize = 20;
 inline constexpr std::size_t kWifiHeartbeatPayloadSize = 16;
+inline constexpr std::size_t kSerialBridgeMaxPayload = 1024;
 
 enum class WifiPacketType : std::uint8_t {
     LidarRaw = 0x01,
@@ -95,6 +98,38 @@ std::vector<std::uint8_t> serializeWifiImuDatagram(
 std::vector<std::uint8_t> serializeWifiHeartbeatDatagram(
     std::uint16_t seq,
     const WifiHeartbeat& hb);
+
+// CRC-8/SMBUS (poly 0x07, init 0x00) used by the ESP-NOW -> USB Serial bridge framing.
+std::uint8_t computeBridgeCrc8(const std::uint8_t* data, std::size_t length);
+
+// Wraps an "M1" packet in [0xAA, 0x55] + packet + [CRC-8] for USB Serial streaming.
+std::vector<std::uint8_t> wrapSerialBridgeFrame(const std::vector<std::uint8_t>& m1_packet);
+
+struct SerialBridgeFrame {
+    WifiPacketType type = WifiPacketType::LidarRaw;
+    std::uint8_t flags = 0;
+    std::uint16_t seq = 0;
+    std::vector<std::uint8_t> payload;
+};
+
+// Synchronizes and decodes [0xAA, 0x55, 'M', '1', ..., CRC-8] frames over a USB Serial stream
+// emitted by firmware/ESP32-3D-LIDAR/src/ESP32 Now/receiver.cpp.
+class SerialBridgeStreamParser {
+public:
+    void feed(
+        const std::uint8_t* data,
+        std::size_t length,
+        std::vector<SerialBridgeFrame>& out_frames);
+    void reset();
+
+    std::size_t parsedFrames() const { return parsed_frames_; }
+    std::size_t droppedBytes() const { return dropped_bytes_; }
+
+private:
+    std::vector<std::uint8_t> buffer_;
+    std::size_t parsed_frames_ = 0;
+    std::size_t dropped_bytes_ = 0;
+};
 
 // Cross-platform UDP socket receiver (Winsock2 on Windows, POSIX sockets on Linux).
 class UdpReceiver {

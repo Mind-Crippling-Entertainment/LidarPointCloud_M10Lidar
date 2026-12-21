@@ -374,6 +374,119 @@ std::vector<std::uint8_t> serializeWifiHeartbeatDatagram(
     return buf;
 }
 
+std::uint8_t computeBridgeCrc8(const std::uint8_t* data, std::size_t length) {
+    std::uint8_t crc = 0x00;
+    if (data == nullptr) {
+        return crc;
+    }
+    for (std::size_t i = 0; i < length; ++i) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; ++b) {
+            if (crc & 0x80) {
+                crc = static_cast<std::uint8_t>((crc << 1) ^ 0x07);
+            } else {
+                crc = static_cast<std::uint8_t>(crc << 1);
+            }
+        }
+    }
+    return crc;
+}
+
+std::vector<std::uint8_t> wrapSerialBridgeFrame(const std::vector<std::uint8_t>& m1_packet) {
+    std::vector<std::uint8_t> out;
+    out.reserve(2 + m1_packet.size() + 1);
+    out.push_back(kSerialBridgeSync0);
+    out.push_back(kSerialBridgeSync1);
+    out.insert(out.end(), m1_packet.begin(), m1_packet.end());
+    out.push_back(computeBridgeCrc8(m1_packet.data(), m1_packet.size()));
+    return out;
+}
+
+void SerialBridgeStreamParser::feed(
+    const std::uint8_t* data,
+    std::size_t length,
+    std::vector<SerialBridgeFrame>& out_frames) {
+    if (data != nullptr && length > 0) {
+        buffer_.insert(buffer_.end(), data, data + length);
+    }
+
+    constexpr std::size_t kMinFrameBytes = 2 + kWifiFrameHeaderSize + 1;
+    std::size_t pos = 0;
+
+    while (buffer_.size() - pos >= kMinFrameBytes) {
+        if (buffer_[pos] != kSerialBridgeSync0 ||
+            buffer_[pos + 1] != kSerialBridgeSync1 ||
+            buffer_[pos + 2] != kWifiFrameMagic0 ||
+            buffer_[pos + 3] != kWifiFrameMagic1) {
+            ++pos;
+            ++dropped_bytes_;
+            continue;
+        }
+
+        const std::uint8_t raw_type = buffer_[pos + 4];
+        const std::uint16_t payload_len = readLe16(buffer_.data() + pos + 8);
+
+        bool meta_valid = false;
+        if (raw_type == static_cast<std::uint8_t>(WifiPacketType::LidarRaw)) {
+            meta_valid = (payload_len > 0 && payload_len <= kSerialBridgeMaxPayload);
+        } else if (raw_type == static_cast<std::uint8_t>(WifiPacketType::ImuQuat)) {
+            meta_valid = (payload_len == kWifiImuPayloadSize);
+        } else if (raw_type == static_cast<std::uint8_t>(WifiPacketType::Heartbeat)) {
+            meta_valid = (payload_len == kWifiHeartbeatPayloadSize);
+        }
+
+        if (!meta_valid) {
+            ++pos;
+            ++dropped_bytes_;
+            continue;
+        }
+
+        const std::size_t m1_len = kWifiFrameHeaderSize + payload_len;
+        const std::size_t total_len = 2 + m1_len + 1;
+        if (buffer_.size() - pos < total_len) {
+            // Wait for the rest of this frame to arrive
+            break;
+        }
+
+        const std::uint8_t* m1_ptr = buffer_.data() + pos + 2;
+        const std::uint8_t expected_crc = computeBridgeCrc8(m1_ptr, m1_len);
+        const std::uint8_t actual_crc = buffer_[pos + 2 + m1_len];
+        if (expected_crc != actual_crc) {
+            ++pos;
+            ++dropped_bytes_;
+            continue;
+        }
+
+        SerialBridgeFrame frame;
+        frame.type = static_cast<WifiPacketType>(raw_type);
+        frame.flags = buffer_[pos + 5];
+        frame.seq = readLe16(buffer_.data() + pos + 6);
+        frame.payload.assign(m1_ptr + kWifiFrameHeaderSize, m1_ptr + m1_len);
+        out_frames.push_back(std::move(frame));
+
+        ++parsed_frames_;
+        pos += total_len;
+    }
+
+    if (pos > 0) {
+        buffer_.erase(buffer_.begin(), buffer_.begin() + static_cast<std::ptrdiff_t>(pos));
+    }
+
+    // Keep residual buffer bounded if feeding non-bridge data (e.g. raw M10 stream)
+    constexpr std::size_t kMaxResidual = 2 + kWifiFrameHeaderSize + kSerialBridgeMaxPayload + 1;
+    if (buffer_.size() > kMaxResidual) {
+        const std::size_t drop = buffer_.size() - kMaxResidual;
+        buffer_.erase(buffer_.begin(), buffer_.begin() + static_cast<std::ptrdiff_t>(drop));
+        dropped_bytes_ += drop;
+    }
+}
+
+void SerialBridgeStreamParser::reset() {
+    buffer_.clear();
+    parsed_frames_ = 0;
+    dropped_bytes_ = 0;
+}
+
 UdpReceiver::~UdpReceiver() {
     close();
 }

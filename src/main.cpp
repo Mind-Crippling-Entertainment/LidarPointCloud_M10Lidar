@@ -657,7 +657,7 @@ public:
         }
 
         worker_running_.store(true);
-        worker_thread_ = std::thread([this, is_sim, is_wifi, wifi_port, bound_ip]() {
+        worker_thread_ = std::thread([this, is_sim, is_wifi, wifi_port, bound_ip, port_name]() {
             m10::M10StreamParser parser;
             m10::ScanAccumulator accumulator;
             m10::Slam2DMapper slam2d;
@@ -772,6 +772,50 @@ public:
             } else {
                 std::uint8_t rx_buf[4096];
                 std::string err;
+                m10::SerialBridgeStreamParser bridge_parser;
+                std::vector<m10::SerialBridgeFrame> bridge_frames;
+                bool bridge_mode = false;
+                bool bridge_lidar_received = false;
+
+                auto handleBridgeFrames = [&]() {
+                    for (const auto& f : bridge_frames) {
+                        if (f.type == m10::WifiPacketType::LidarRaw && !f.payload.empty()) {
+                            if (!bridge_lidar_received) {
+                                bridge_lidar_received = true;
+                                std::lock_guard<std::mutex> lock(state_.mtx);
+                                state_.connection_status =
+                                    "Connected: " + port_name + " (ESP-NOW Bridge: M10 + BNO055)";
+                                ++state_.revision;
+                            }
+                            appendRawRxBytes(state_, f.payload.data(), f.payload.size());
+                            packets.clear();
+                            parser.feed(f.payload.data(), f.payload.size(), packets);
+                            processPackets(packets, cfg_, parser, accumulator, slam2d, tilt3d, imu_worker_, state_);
+                        } else if (f.type == m10::WifiPacketType::ImuQuat) {
+                            m10::ImuSample imu_sample;
+                            if (m10::parseWifiImuPayload(f.payload.data(), f.payload.size(), imu_sample)) {
+                                imu_worker_.setExternalOrientation(imu_sample, "ESP-NOW " + port_name);
+                            }
+                        } else if (f.type == m10::WifiPacketType::Heartbeat) {
+                            m10::WifiHeartbeat hb;
+                            if (m10::parseWifiHeartbeatPayload(f.payload.data(), f.payload.size(), hb)) {
+                                if (!hb.bno_ok) {
+                                    imu_worker_.setExternalStatus(
+                                        "ESP-NOW " + port_name,
+                                        "IMU (ESP-NOW " + port_name + "): BNO055 not detected on Sender ESP32 I2C");
+                                }
+                                if (!bridge_lidar_received) {
+                                    std::lock_guard<std::mutex> lock(state_.mtx);
+                                    state_.connection_status =
+                                        "Connected: " + port_name + " (ESP-NOW Bridge)" +
+                                        (hb.lidar_active ? "" : " [waiting for M10 UART on Sender]");
+                                    ++state_.revision;
+                                }
+                            }
+                        }
+                    }
+                };
+
                 while (worker_running_.load() && g_running.load()) {
                     const int n = serial_.read(rx_buf, sizeof(rx_buf), err);
                     if (n < 0) {
@@ -787,10 +831,36 @@ public:
                         continue;
                     }
 
-                    appendRawRxBytes(state_, rx_buf, static_cast<std::size_t>(n));
-                    packets.clear();
-                    parser.feed(rx_buf, static_cast<std::size_t>(n), packets);
-                    processPackets(packets, cfg_, parser, accumulator, slam2d, tilt3d, imu_worker_, state_);
+                    bridge_frames.clear();
+                    bridge_parser.feed(rx_buf, static_cast<std::size_t>(n), bridge_frames);
+
+                    if (!bridge_mode && !bridge_frames.empty()) {
+                        bridge_mode = true;
+                        parser.reset();
+                        accumulator.reset();
+                        {
+                            std::lock_guard<std::mutex> lock(state_.mtx);
+                            state_.raw_rx_ring.clear();
+                            state_.total_rx_bytes = 0;
+                            state_.raw_rx_start_offset = 0;
+                            ++state_.hex_revision;
+                            state_.connection_status =
+                                "Connected: " + port_name + " (ESP-NOW Bridge: M10 + BNO055)";
+                            ++state_.revision;
+                        }
+                        imu_worker_.setExternalStatus(
+                            "ESP-NOW " + port_name,
+                            "IMU (ESP-NOW " + port_name + "): Listening for BNO055...");
+                    }
+
+                    if (bridge_mode) {
+                        handleBridgeFrames();
+                    } else {
+                        appendRawRxBytes(state_, rx_buf, static_cast<std::size_t>(n));
+                        packets.clear();
+                        parser.feed(rx_buf, static_cast<std::size_t>(n), packets);
+                        processPackets(packets, cfg_, parser, accumulator, slam2d, tilt3d, imu_worker_, state_);
+                    }
                 }
             }
         });

@@ -460,6 +460,70 @@ void testWifiEndpointAndFraming() {
     }
 }
 
+void testEspNowSerialBridgeParser() {
+    // Prefix with Receiver startup ASCII banner + garbage + corrupted CRC frame
+    std::vector<std::uint8_t> stream;
+    const std::string banner = "# ESP-NOW Receiver MAC: 24:6F:28:AB:CD:EF (Channel 1)\r\n";
+    stream.insert(stream.end(), banner.begin(), banner.end());
+
+    // Build a valid LiDAR frame, IMU frame, and Heartbeat frame wrapped for USB Serial
+    std::array<std::uint16_t, m10::kPointsPerPacket> dists{};
+    dists.fill(4000);
+    const auto raw_m10 = m10::serializePacket(3000, 4200, dists);
+    const auto f_lidar = m10::wrapSerialBridgeFrame(
+        m10::serializeWifiLidarDatagram(1, raw_m10.data(), raw_m10.size()));
+    const auto f_imu = m10::wrapSerialBridgeFrame(
+        m10::serializeWifiImuDatagram(2, 0.7071068f, 0.0f, 0.0f, 0.7071068f, 3, 3, 3, 3));
+    m10::WifiHeartbeat hb{};
+    hb.bno_ok = true;
+    hb.lidar_active = true;
+    hb.station_count = 1;
+    hb.uptime_ms = 5500;
+    const auto f_hb = m10::wrapSerialBridgeFrame(m10::serializeWifiHeartbeatDatagram(3, hb));
+
+    // Corrupt one copy of f_imu (flip last byte = CRC) and put it before the valid ones
+    auto f_bad_crc = f_imu;
+    f_bad_crc.back() ^= 0xFF;
+
+    stream.insert(stream.end(), f_bad_crc.begin(), f_bad_crc.end());
+    stream.insert(stream.end(), f_lidar.begin(), f_lidar.end());
+    stream.insert(stream.end(), f_imu.begin(), f_imu.end());
+    stream.insert(stream.end(), f_hb.begin(), f_hb.end());
+
+    // Feed in fragmented 11-byte chunks (simulating arbitrary USB Serial reads)
+    m10::SerialBridgeStreamParser parser;
+    std::vector<m10::SerialBridgeFrame> out;
+    for (std::size_t off = 0; off < stream.size(); off += 11) {
+        const std::size_t chunk = std::min<std::size_t>(11, stream.size() - off);
+        parser.feed(stream.data() + off, chunk, out);
+    }
+
+    check(out.size() == 3, "SerialBridgeStreamParser recovers 3 valid frames & rejects bad CRC");
+    if (out.size() == 3) {
+        check(out[0].type == m10::WifiPacketType::LidarRaw && out[0].payload.size() == m10::kPacketSize,
+              "Bridge frame 0 is raw M10 LiDAR payload");
+        m10::ImuSample s;
+        check(out[1].type == m10::WifiPacketType::ImuQuat &&
+                  m10::parseWifiImuPayload(out[1].payload.data(), out[1].payload.size(), s) &&
+                  approxEqual(s.yaw_deg, 90.0, 0.1),
+              "Bridge frame 1 decodes BNO055 quaternion over USB serial");
+        m10::WifiHeartbeat hb_out{};
+        check(out[2].type == m10::WifiPacketType::Heartbeat &&
+                  m10::parseWifiHeartbeatPayload(out[2].payload.data(), out[2].payload.size(), hb_out) &&
+                  hb_out.bno_ok && hb_out.lidar_active && hb_out.uptime_ms == 5500,
+              "Bridge frame 2 decodes ESP-NOW heartbeat");
+    }
+
+    // Ensure raw M10 packets do NOT falsely trigger SerialBridgeStreamParser
+    m10::SerialBridgeStreamParser raw_check;
+    std::vector<m10::SerialBridgeFrame> false_frames;
+    for (int i = 0; i < 24; ++i) {
+        const auto pkt = m10::serializePacket(static_cast<std::uint16_t>(i * 1500), 4200, dists);
+        raw_check.feed(pkt.data(), pkt.size(), false_frames);
+    }
+    check(false_frames.empty(), "Raw M10 serial stream does not false-trigger SerialBridgeStreamParser");
+}
+
 } // namespace
 
 int main() {
@@ -472,6 +536,7 @@ int main() {
     testBno055ParsingAndMath();
     testSlam2DAndTilt3DMappers();
     testWifiEndpointAndFraming();
+    testEspNowSerialBridgeParser();
 
     if (g_failures > 0) {
         std::cerr << "\n" << g_failures << " test(s) FAILED.\n";

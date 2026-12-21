@@ -24,9 +24,22 @@ The PlatformIO project in [firmware/ESP32-3D-LIDAR](firmware/ESP32-3D-LIDAR) tur
 
 ```bash
 cd firmware/ESP32-3D-LIDAR
-pio run --target upload
-pio device monitor --baud 115200
+
+# Wi-Fi Access Point mode (10.10.1.1 -> 10.10.1.2:5000):
+pio run -e esp32-wifi --target upload
+pio device monitor -e esp32-wifi
+
+# OR ESP-NOW two-board mode (Sender -> Receiver over USB Serial @ 460800 bps):
+pio run -e espnow-receiver --target upload
+pio run -e espnow-sender --target upload
 ```
+
+### ESP-NOW Mode (`firmware/ESP32-3D-LIDAR/src/ESP32 Now/`)
+
+For ultra-low-latency point-to-point wireless streaming without switching your PC's Wi-Fi network:
+1. **Receiver ESP32** (`src/ESP32 Now/receiver.cpp`, env `espnow-receiver`): Plug into your PC via USB, flash it, and open Serial Monitor (`460800` bps) briefly to copy its MAC address (printed on boot as `# ESP-NOW Receiver MAC: XX:XX:XX:XX:XX:XX`). Optionally paste your Sender's MAC into `SENDER_MAC_STR` (or leave `"FF:FF:FF:FF:FF:FF"` to accept any sender).
+2. **Sender ESP32** (`src/ESP32 Now/sender.cpp`, env `espnow-sender`): Wire the M10 LiDAR (`GPIO 16/17`) and BNO055 (`GPIO 21/22`), paste the Receiver's MAC into `RECEIVER_MAC_STR` at the top of `sender.cpp`, and flash it.
+3. **Desktop GUI**: Select the Receiver ESP32's COM port in **`LiDAR Port`** and click **`Connect`** (or launch `m10_lidar_viewer --port COMx`). The viewer automatically detects the ESP-NOW USB bridge stream and activates **both** the M10 point cloud and the BNO055 IMU over that single USB cable!
 
 ### 3. Connect Your PC to the ESP32 Wi-Fi & Launch the GUI
 

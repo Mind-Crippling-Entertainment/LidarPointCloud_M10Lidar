@@ -22,3 +22,9 @@
 41	6394	8195232720071847	CMakeFiles/m10_lidar_viewer.dir/src/main.cpp.obj	db794a99db4cc135
 6209	6500	8195232781748994	test_m10_protocol.exe	589b5af3ef8b4555
 6394	6701	8195232783601753	m10_lidar_viewer.exe	b685d42e6a040cc
+17	966	8195260032243284	CMakeFiles/m10_core.dir/src/wifi_udp.cpp.obj	95f5f33d377e02c9
+967	1068	8195260041741712	m10_core.lib	3bee4fbd77c320c4
+35	3668	8195260032417897	CMakeFiles/test_m10_protocol.dir/tests/test_m10_protocol.cpp.obj	dee611385d6bb096
+3669	3973	8195260068762421	test_m10_protocol.exe	589b5af3ef8b4555
+26	6347	8195260032335891	CMakeFiles/m10_lidar_viewer.dir/src/main.cpp.obj	db794a99db4cc135
+6348	6655	8195260095546722	m10_lidar_viewer.exe	b685d42e6a040cc
