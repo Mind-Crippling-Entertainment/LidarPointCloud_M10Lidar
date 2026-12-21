@@ -36,3 +36,7 @@
 .firmware/vscode/c_cpp_properties.json
 .firmware/vscode/launch.json
 .firmware/vscode/ipch
+.vcpkg/
+.pcl/
+
+firmware/ArduinoCore-avr

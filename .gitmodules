@@ -1,0 +1,4 @@
+[submodule "firmware/ArduinoCore-avr"]
+	path = firmware/ArduinoCore-avr
+	url = https://github.com/arduino/ArduinoCore-avr.git
+	branch = master

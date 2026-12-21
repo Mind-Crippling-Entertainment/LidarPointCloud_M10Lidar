@@ -121,15 +121,20 @@ In the viewer's **`BNO055 IMU`** bar, pick the adapter's serial port, switch pro
 
 ### 1. Install Dependencies
 
-Tested on Ubuntu 26.04 with PCL 1.15, VTK 9.5, and Qt 6 (Qt 5 is also auto-detected on older Ubuntu releases):
+Tested on Ubuntu 26.04 with PCL built from source, VTK 9.5, and Qt 6 (Qt 5 is also auto-detected on older Ubuntu releases):
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y \
     build-essential \
     cmake \
+    git \
     pkg-config \
-    libpcl-dev \
+    libeigen3-dev \
+    libflann-dev \
+    libboost-all-dev \
+    libqhull-dev \
+    liblz4-dev \
     libvtk9-dev \
     libvtk9-qt-dev \
     qt6-base-dev
@@ -141,15 +146,17 @@ sudo apt-get install -y \
 ```bash
 chmod +x build_linux.sh
 
-# Build (Release) and run unit tests (outputs to ./build-linux)
+# Clones & builds latest PCL from source (into ./.pcl/install), builds viewer (./build-linux), and runs unit tests
 ./build_linux.sh
 
-# Or install Ubuntu/Debian dependencies and build in one step:
+# Or install Ubuntu/Debian prerequisites and build PCL + viewer in one step:
 ./build_linux.sh --install-deps
 ```
 
 Script options:
 - `--build-dir <DIR>`: Custom build directory (default: `./build-linux`). **WSL2 tip:** if your repo is on `/mnt/c` or `/mnt/i`, pass `--build-dir /tmp/m10-build` for much faster builds on native Linux ext4.
+- `--rebuild-pcl`: Pull latest upstream PCL source and rebuild PCL from scratch.
+- `--pcl-dir <DIR>`: Use an existing PCL CMake config directory instead of building PCL from source.
 - `--build-type <Release|Debug>`, `--clean`, `--no-test`, `-j <N>`.
 
 ### 3. Manual CMake Build (Linux)
@@ -183,9 +190,19 @@ sudo usermod -aG dialout "$USER"
 
 ## Building & Running on Windows
 
-### Build from Source
+### Build Using the Windows Build Script
 
-Requires Visual Studio (MSVC) and PCL (`PCL_ROOT` environment variable, e.g., `C:\Program Files\PCL 1.15.1`).
+Requires Visual Studio (MSVC) and Git. If PCL is not already installed on your machine, the script automatically clones the latest `vcpkg` into `.vcpkg/` and builds the latest **PCL (`pcl[visualization]:x64-windows`)** from source before compiling the viewer.
+
+```powershell
+# Build (Release) and run unit tests (outputs to .\build)
+powershell -ExecutionPolicy Bypass -File .\build_windows.ps1
+
+# Optional flags:
+powershell -ExecutionPolicy Bypass -File .\build_windows.ps1 -BuildType Debug -Clean -NoTest -Jobs 8
+```
+
+### Manual CMake Build (Windows)
 
 ```powershell
 cmd /c "`"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat`" && `"C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe`" -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MAKE_PROGRAM=`"C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe`""
