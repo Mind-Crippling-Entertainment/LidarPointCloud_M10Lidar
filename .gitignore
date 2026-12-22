@@ -51,13 +51,3 @@ build/
 
 # VS Code machine-specific config
 .vscode/c_cpp_properties.json
-build/CMakeCache.txt
-build/CMakeFiles/4.4.4/CMakeDetermineCompilerABI_C.bin
-build/CMakeFiles/4.4.4/CMakeDetermineCompilerABI_CXX.bin
-build/CMakeFiles/4.4.4/CMakeSystem.cmake
-build/CMakeFiles/CMakeConfigureLog.yaml
-build/CMakeCache.txt
-build/CMakeFiles/4.4.4/CMakeDetermineCompilerABI_C.bin
-build/CMakeFiles/4.4.4/CMakeDetermineCompilerABI_CXX.bin
-build/CMakeFiles/4.4.4/CMakeSystem.cmake
-build/CMakeFiles/CMakeConfigureLog.yaml
