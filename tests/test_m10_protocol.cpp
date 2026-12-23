@@ -524,6 +524,37 @@ void testEspNowSerialBridgeParser() {
     check(false_frames.empty(), "Raw M10 serial stream does not false-trigger SerialBridgeStreamParser");
 }
 
+void testEspNowV2LargePacketsAndPortSpec() {
+    // ESP-NOW v2: 1470-byte packet = 8-byte M1 header + 1462-byte LiDAR payload
+    std::vector<std::uint8_t> big(m10::kSerialBridgeMaxPayload);
+    for (std::size_t i = 0; i < big.size(); ++i) {
+        big[i] = static_cast<std::uint8_t>(i * 7 + 3);
+    }
+    check(m10::kSerialBridgeMaxPayload + m10::kWifiFrameHeaderSize == 1470,
+          "Bridge max payload matches ESP-NOW v2 limit (1470 B)");
+    const auto frame = m10::wrapSerialBridgeFrame(
+        m10::serializeWifiLidarDatagram(9, big.data(), big.size()));
+
+    m10::SerialBridgeStreamParser parser;
+    std::vector<m10::SerialBridgeFrame> out;
+    for (std::size_t off = 0; off < frame.size(); off += 61) {
+        parser.feed(frame.data() + off, std::min<std::size_t>(61, frame.size() - off), out);
+    }
+    check(out.size() == 1 && out[0].payload == big,
+          "Bridge parser decodes a full 1462-byte ESP-NOW v2 payload");
+
+    // GUI dropdown entry / CLI spec for the ESP-NOW receiver on a single COM port
+    std::string port;
+    check(m10::parseEspNowPortSpec(m10::formatEspNowPortLabel("COM5"), port) && port == "COM5",
+          "ESP-NOW dropdown label round-trips to its COM port");
+    check(m10::parseEspNowPortSpec("espnow:/dev/ttyUSB0", port) && port == "/dev/ttyUSB0",
+          "espnow:<port> spec parses");
+    check(!m10::parseEspNowPortSpec("COM5", port) &&
+              !m10::parseEspNowPortSpec("WiFi UDP (10.10.1.2:5000)", port) &&
+              !m10::parseEspNowPortSpec("espnow:", port),
+          "Plain COM / Wi-Fi / empty specs are not ESP-NOW selections");
+}
+
 } // namespace
 
 int main() {
@@ -537,6 +568,7 @@ int main() {
     testSlam2DAndTilt3DMappers();
     testWifiEndpointAndFraming();
     testEspNowSerialBridgeParser();
+    testEspNowV2LargePacketsAndPortSpec();
 
     if (g_failures > 0) {
         std::cerr << "\n" << g_failures << " test(s) FAILED.\n";

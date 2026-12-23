@@ -36,11 +36,17 @@
 static const char* SENDER_MAC_STR = "58:2A:BD:D4:CC:74";
 static const uint8_t ESPNOW_CHANNEL = 1; // Must match sender.cpp (1..13)
 
+// ESP-NOW v2 (large packets, up to 1470 bytes) needs ESP-IDF >= 5.4 / Arduino-ESP32 >= 3.2.
+// platformio.ini selects the pioarduino platform for the espnow-* environments.
+#ifndef ESP_NOW_MAX_DATA_LEN_V2
+#error "ESP-NOW v2 large packets unavailable in this core. Build the espnow-* envs with the pioarduino platform (see platformio.ini)."
+#endif
+
 namespace {
 
 // ---- USB Serial & Hardware Constants ----
 const uint32_t kUsbSerialBaud = 460800; // Matches m10_lidar_viewer default LiDAR baud rate
-const size_t kUsbTxBufferSize = 4096;
+const size_t kUsbTxBufferSize = 8192;
 const int kStatusLedPin = 2;            // Onboard blue LED on DOIT ESP32 DevKit v1
 
 // ---- Bridge Serial Frame Constants (matches desktop app src/wifi_udp.cpp) ----
@@ -49,10 +55,10 @@ const uint8_t kSerialSync1 = 0x55;
 const uint8_t kFrameMagic0 = 0x4D; // 'M'
 const uint8_t kFrameMagic1 = 0x31; // '1'
 const size_t kFrameHeaderSize = 8;
-const size_t kMaxEspNowLen = 250;
+const size_t kMaxEspNowLen = ESP_NOW_MAX_DATA_LEN_V2; // 1470-byte ESP-NOW v2 packets
 
 // Lock-free-style ring queue between Wi-Fi RX callback and loop() USB writer
-const size_t kRxQueueSlots = 48;
+const size_t kRxQueueSlots = 24; // 24 x ~1.5 KB = ~35 KB
 
 struct RxSlot {
     uint16_t len;
@@ -186,6 +192,16 @@ bool setupEspNowReceiver() {
     }
 
     esp_now_register_recv_cb(onEspNowRecv);
+
+    uint32_t espnow_version = 0;
+    if (esp_now_get_version(&espnow_version) != ESP_OK || espnow_version < 2) {
+        Serial.printf("# WARNING: ESP-NOW v%lu active; v2 large packets unavailable!\r\n",
+                      static_cast<unsigned long>(espnow_version));
+    } else {
+        Serial.printf("# ESP-NOW v%lu (max packet %u bytes)\r\n",
+                      static_cast<unsigned long>(espnow_version),
+                      static_cast<unsigned>(kMaxEspNowLen));
+    }
 
     // Register specific sender MAC as a peer when configured
     if (g_filter_by_sender_mac) {

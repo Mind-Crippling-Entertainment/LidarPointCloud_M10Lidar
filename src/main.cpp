@@ -98,6 +98,7 @@ void printUsage(const char* exe_name) {
         << "  --udp-port <PORT>       UDP port to listen on for ESP32 data (default: 5000)\n"
         << "  --port <NAME>           Serial port (e.g. " << m10::defaultSerialPort()
         << ") or Wi-Fi spec (e.g. udp://10.10.1.2:5000)\n"
+        << "  --espnow <COM>          Receive M10 + BNO055 via the ESP-NOW v2 receiver ESP32 on one USB serial port\n"
         << "  --baud <RATE>           LiDAR serial baud rate (default: 460800)\n"
         << "  --imu-port <NAME>       Optional USB BNO055 IMU serial port (e.g. COM4 or /dev/ttyACM0)\n"
         << "  --imu-protocol <P>      IMU protocol: csv (Arduino/ESP32) or uart (native BNO055)\n"
@@ -133,6 +134,10 @@ bool parseArgs(int argc, char** argv, AppConfig& cfg) {
             cfg.port_specified = false;
         } else if (arg == "--port" && i + 1 < argc) {
             cfg.port = argv[++i];
+            cfg.port_specified = true;
+            cfg.wifi = false;
+        } else if (arg == "--espnow" && i + 1 < argc) {
+            cfg.port = m10::formatEspNowPortLabel(argv[++i]);
             cfg.port_specified = true;
             cfg.wifi = false;
         } else if (arg == "--baud" && i + 1 < argc) {
@@ -595,6 +600,10 @@ public:
         std::string wifi_bind_ip;
         std::uint16_t wifi_port = m10::kWifiDefaultUdpPort;
         const bool is_wifi = !is_sim && m10::parseWifiEndpointSpec(port_name, wifi_bind_ip, wifi_port);
+        std::string espnow_serial;
+        const bool is_espnow = !is_sim && !is_wifi && m10::parseEspNowPortSpec(port_name, espnow_serial);
+        // Serial port actually opened (the ESP-NOW dropdown entry wraps a plain COM port).
+        const std::string link_name = is_espnow ? espnow_serial : port_name;
 
         std::string bound_ip;
         std::string conn_label;
@@ -625,15 +634,25 @@ public:
                 "WiFi",
                 "IMU (WiFi): Listening on UDP :" + std::to_string(wifi_port) + " for ESP32 BNO055...");
         } else {
-            std::cout << "Opening " << port_name << " at " << cfg_.baud_rate << " bps (8N1)...\n";
-            if (!serial_.open(port_name, cfg_.baud_rate, out_error)) {
+            std::cout << "Opening " << link_name << " at " << cfg_.baud_rate << " bps (8N1)...\n";
+            if (!serial_.open(link_name, cfg_.baud_rate, out_error)) {
                 std::cerr << "Error: " << out_error << "\n";
                 setDisconnectedStatus(out_error);
                 return false;
             }
-            std::cout << "Connected to " << port_name << ". Reading M10 point cloud stream...\n";
             active_label = port_name;
-            conn_label = "Connected: " + port_name + " @ " + std::to_string(cfg_.baud_rate) + " bps (8N1)";
+            if (is_espnow) {
+                std::cout << "Connected to ESP-NOW receiver on " << link_name
+                          << ". Waiting for Sender ESP32 (M10 + BNO055)...\n";
+                conn_label = "Connected: ESP-NOW Receiver " + link_name +
+                             " — waiting for Sender ESP32...";
+                imu_worker_.setExternalStatus(
+                    "ESP-NOW " + link_name,
+                    "IMU (ESP-NOW " + link_name + "): Listening for BNO055...");
+            } else {
+                std::cout << "Connected to " << link_name << ". Reading M10 point cloud stream...\n";
+                conn_label = "Connected: " + link_name + " @ " + std::to_string(cfg_.baud_rate) + " bps (8N1)";
+            }
         }
 
         {
@@ -657,7 +676,7 @@ public:
         }
 
         worker_running_.store(true);
-        worker_thread_ = std::thread([this, is_sim, is_wifi, wifi_port, bound_ip, port_name]() {
+        worker_thread_ = std::thread([this, is_sim, is_wifi, is_espnow, wifi_port, bound_ip, link_name]() {
             m10::M10StreamParser parser;
             m10::ScanAccumulator accumulator;
             m10::Slam2DMapper slam2d;
@@ -774,7 +793,7 @@ public:
                 std::string err;
                 m10::SerialBridgeStreamParser bridge_parser;
                 std::vector<m10::SerialBridgeFrame> bridge_frames;
-                bool bridge_mode = false;
+                bool bridge_mode = is_espnow; // ESP-NOW entry forces bridge framing (others auto-detect)
                 bool bridge_lidar_received = false;
 
                 auto handleBridgeFrames = [&]() {
@@ -784,7 +803,7 @@ public:
                                 bridge_lidar_received = true;
                                 std::lock_guard<std::mutex> lock(state_.mtx);
                                 state_.connection_status =
-                                    "Connected: " + port_name + " (ESP-NOW Bridge: M10 + BNO055)";
+                                    "Connected: " + link_name + " (ESP-NOW Bridge: M10 + BNO055)";
                                 ++state_.revision;
                             }
                             appendRawRxBytes(state_, f.payload.data(), f.payload.size());
@@ -794,20 +813,20 @@ public:
                         } else if (f.type == m10::WifiPacketType::ImuQuat) {
                             m10::ImuSample imu_sample;
                             if (m10::parseWifiImuPayload(f.payload.data(), f.payload.size(), imu_sample)) {
-                                imu_worker_.setExternalOrientation(imu_sample, "ESP-NOW " + port_name);
+                                imu_worker_.setExternalOrientation(imu_sample, "ESP-NOW " + link_name);
                             }
                         } else if (f.type == m10::WifiPacketType::Heartbeat) {
                             m10::WifiHeartbeat hb;
                             if (m10::parseWifiHeartbeatPayload(f.payload.data(), f.payload.size(), hb)) {
                                 if (!hb.bno_ok) {
                                     imu_worker_.setExternalStatus(
-                                        "ESP-NOW " + port_name,
-                                        "IMU (ESP-NOW " + port_name + "): BNO055 not detected on Sender ESP32 I2C");
+                                        "ESP-NOW " + link_name,
+                                        "IMU (ESP-NOW " + link_name + "): BNO055 not detected on Sender ESP32 I2C");
                                 }
                                 if (!bridge_lidar_received) {
                                     std::lock_guard<std::mutex> lock(state_.mtx);
                                     state_.connection_status =
-                                        "Connected: " + port_name + " (ESP-NOW Bridge)" +
+                                        "Connected: " + link_name + " (ESP-NOW Bridge)" +
                                         (hb.lidar_active ? "" : " [waiting for M10 UART on Sender]");
                                     ++state_.revision;
                                 }
@@ -845,12 +864,12 @@ public:
                             state_.raw_rx_start_offset = 0;
                             ++state_.hex_revision;
                             state_.connection_status =
-                                "Connected: " + port_name + " (ESP-NOW Bridge: M10 + BNO055)";
+                                "Connected: " + link_name + " (ESP-NOW Bridge: M10 + BNO055)";
                             ++state_.revision;
                         }
                         imu_worker_.setExternalStatus(
-                            "ESP-NOW " + port_name,
-                            "IMU (ESP-NOW " + port_name + "): Listening for BNO055...");
+                            "ESP-NOW " + link_name,
+                            "IMU (ESP-NOW " + link_name + "): Listening for BNO055...");
                     }
 
                     if (bridge_mode) {
@@ -908,10 +927,12 @@ std::vector<std::string> buildPortDropdownList(const std::string& preferred_port
     std::string dummy_ip;
     std::uint16_t dummy_port = 0;
     const bool preferred_is_wifi = m10::parseWifiEndpointSpec(preferred_port, dummy_ip, dummy_port);
+    std::string dummy_serial;
+    const bool preferred_is_espnow = m10::parseEspNowPortSpec(preferred_port, dummy_serial);
 
     if (!preferred_port.empty() &&
         !equalsIgnoreCase(preferred_port, kSimulatedPortLabel) &&
-        !preferred_is_wifi) {
+        !preferred_is_wifi && !preferred_is_espnow) {
         const bool already_present = std::any_of(
             ports.begin(), ports.end(),
             [&](const std::string& p) { return equalsIgnoreCase(p, preferred_port); });
@@ -927,6 +948,19 @@ std::vector<std::string> buildPortDropdownList(const std::string& preferred_port
             combined.push_back(preferred_port);
         }
         combined.push_back(m10::kWifiDefaultDropdownLabel);
+        // One-click "ESP-NOW Receiver (COMx)" entry for every serial port, listed before the
+        // plain COM ports (which remain available for a direct M10 / auto-detected bridge).
+        bool preferred_espnow_listed = !preferred_is_espnow;
+        for (const auto& p : ports) {
+            const std::string label = m10::formatEspNowPortLabel(p);
+            if (preferred_is_espnow && equalsIgnoreCase(label, preferred_port)) {
+                preferred_espnow_listed = true;
+            }
+            combined.push_back(label);
+        }
+        if (!preferred_espnow_listed) {
+            combined.push_back(preferred_port);
+        }
         combined.insert(combined.end(), ports.begin(), ports.end());
         combined.push_back(kSimulatedPortLabel);
         return combined;

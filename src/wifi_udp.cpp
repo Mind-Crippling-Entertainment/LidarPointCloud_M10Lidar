@@ -225,6 +225,37 @@ bool parseWifiEndpointSpec(
     return false;
 }
 
+bool parseEspNowPortSpec(const std::string& spec, std::string& out_serial_port) {
+    const std::string trimmed = trim(spec);
+    const std::string lower = toLower(trimmed);
+
+    std::string port;
+    if (lower.rfind("esp-now receiver", 0) == 0 || lower.rfind("espnow receiver", 0) == 0) {
+        const std::size_t lparen = trimmed.find('(');
+        const std::size_t rparen = trimmed.rfind(')');
+        if (lparen == std::string::npos || rparen == std::string::npos || rparen <= lparen + 1) {
+            return false;
+        }
+        port = trim(trimmed.substr(lparen + 1, rparen - lparen - 1));
+    } else if (lower.rfind("espnow://", 0) == 0) {
+        port = trim(trimmed.substr(9));
+    } else if (lower.rfind("espnow:", 0) == 0) {
+        port = trim(trimmed.substr(7));
+    } else {
+        return false;
+    }
+
+    if (port.empty()) {
+        return false;
+    }
+    out_serial_port = port;
+    return true;
+}
+
+std::string formatEspNowPortLabel(const std::string& serial_port) {
+    return "ESP-NOW Receiver (" + serial_port + ")";
+}
+
 std::string formatWifiEndpointLabel(const std::string& bind_ip, std::uint16_t port) {
     const std::string ip = bind_ip.empty() ? std::string(kWifiDefaultBindIp) : bind_ip;
     return "WiFi UDP (" + ip + ":" + std::to_string(port) + ")";

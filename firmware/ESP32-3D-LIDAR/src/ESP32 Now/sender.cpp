@@ -29,6 +29,7 @@
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
+#include <esp_idf_version.h>
 #include <Wire.h>
 #include <Adafruit_Sensor.h>
 #include <Adafruit_BNO055.h>
@@ -45,6 +46,12 @@
 static const char* RECEIVER_MAC_STR = "20:50:0D:E6:DD:30";
 static const uint8_t ESPNOW_CHANNEL = 1; // Must match receiver.cpp (1..13)
 
+// ESP-NOW v2 (large packets, up to 1470 bytes) needs ESP-IDF >= 5.4 / Arduino-ESP32 >= 3.2.
+// platformio.ini selects the pioarduino platform for the espnow-* environments.
+#ifndef ESP_NOW_MAX_DATA_LEN_V2
+#error "ESP-NOW v2 large packets unavailable in this core. Build the espnow-* envs with the pioarduino platform (see platformio.ini)."
+#endif
+
 namespace {
 
 // ---- Hardware Pins & Peripherals ----
@@ -55,8 +62,8 @@ const size_t kLidarUartRxBuffer = 4096;
 
 const int kI2cSdaPin = 21;
 const int kI2cSclPin = 22;
-const uint32_t kI2cClockHz = 100000; // 100 kHz for reliable BNO055 clock stretching
-const uint16_t kI2cTimeoutMs = 50;
+const uint32_t kI2cClockHz = 50000;  // 50 kHz avoids BNO055 clock-stretching timeouts on ESP32
+const uint16_t kI2cTimeoutMs = 100;
 
 const int kStatusLedPin = 2;  // Onboard blue LED on DOIT ESP32 DevKit v1
 
@@ -68,10 +75,12 @@ const uint8_t kTypeImuQuat = 0x02;
 const uint8_t kTypeHeartbeat = 0x03;
 const size_t kFrameHeaderSize = 8;
 
-// ESP-NOW max packet size is 250 bytes -> 8-byte header + up to 232-byte payload = 240 bytes
-const size_t kLidarMaxChunkBytes = 232;
-const size_t kLidarFlushThreshold = 184; // 2 full 92-byte M10 frames
-const uint32_t kLidarFlushIntervalMs = 6;
+// ESP-NOW v2 max packet size is 1470 bytes -> 8-byte header + up to 1462-byte payload.
+// Both ESP32s must run ESP-NOW v2 (a v1 receiver silently drops packets > 250 bytes).
+const size_t kEspNowMaxLen = ESP_NOW_MAX_DATA_LEN_V2;
+const size_t kLidarMaxChunkBytes = kEspNowMaxLen - kFrameHeaderSize;
+const size_t kLidarFlushThreshold = 92 * 12; // 12 full 92-byte M10 frames (1104 B)
+const uint32_t kLidarFlushIntervalMs = 15;   // bounds added latency when the stream is slow
 
 const uint32_t kImuIntervalMs = 10;        // 100 Hz BNO055 quaternion stream
 const uint32_t kBnoRetryIntervalMs = 3000;
@@ -102,6 +111,7 @@ volatile uint32_t g_tx_ack_fail = 0;
 
 uint32_t g_last_imu_ms = 0;
 uint32_t g_last_bno_retry_ms = 0;
+uint32_t g_bno_retry_count = 0;
 uint32_t g_last_heartbeat_ms = 0;
 uint32_t g_last_led_toggle_ms = 0;
 bool g_led_state = false;
@@ -158,7 +168,9 @@ bool parseMacString(const char* mac_str, uint8_t out_mac[6]) {
     return true;
 }
 
-void onEspNowSend(const uint8_t* /*mac_addr*/, esp_now_send_status_t status) {
+// First argument differs between IDF versions (MAC pointer vs. tx-info struct pointer);
+// it is unused, so accept a generic pointer and cast when registering.
+void onEspNowSend(const void* /*mac_or_tx_info*/, esp_now_send_status_t status) {
     if (status == ESP_NOW_SEND_SUCCESS) {
         g_tx_ack_ok = g_tx_ack_ok + 1;
     } else {
@@ -167,7 +179,7 @@ void onEspNowSend(const uint8_t* /*mac_addr*/, esp_now_send_status_t status) {
 }
 
 bool sendEspNowPacket(const uint8_t* data, size_t len) {
-    if (!g_espnow_ready || len == 0 || len > 250) {
+    if (!g_espnow_ready || len == 0 || len > kEspNowMaxLen) {
         return false;
     }
 
@@ -205,7 +217,13 @@ bool setupEspNow() {
         return false;
     }
 
-    esp_now_register_send_cb(onEspNowSend);
+    esp_now_register_send_cb(reinterpret_cast<esp_now_send_cb_t>(onEspNowSend));
+
+    uint32_t espnow_version = 0;
+    if (esp_now_get_version(&espnow_version) != ESP_OK || espnow_version < 2) {
+        Serial.printf("[ESP-NOW] WARNING: ESP-NOW v%lu active; v2 large packets unavailable!\n",
+                      static_cast<unsigned long>(espnow_version));
+    }
 
     esp_now_peer_info_t peer_info;
     std::memset(&peer_info, 0, sizeof(peer_info));
@@ -226,25 +244,70 @@ bool setupEspNow() {
                   g_receiver_mac[0], g_receiver_mac[1], g_receiver_mac[2],
                   g_receiver_mac[3], g_receiver_mac[4], g_receiver_mac[5]);
     Serial.printf("Wi-Fi Channel   : %u\n", static_cast<unsigned>(ESPNOW_CHANNEL));
+    Serial.printf("ESP-NOW version : v%lu (max packet %u bytes)\n",
+                  static_cast<unsigned long>(espnow_version), static_cast<unsigned>(kEspNowMaxLen));
     Serial.println("==========================================");
     return true;
 }
 
+void initI2cBus() {
+    Wire.end();
+    delay(10);
+    Wire.begin(kI2cSdaPin, kI2cSclPin, kI2cClockHz);
+    Wire.setTimeOut(kI2cTimeoutMs);
+}
+
+uint8_t probeI2cAddress(uint8_t addr) {
+    Wire.beginTransmission(addr);
+    return Wire.endTransmission(true);
+}
+
+void logI2cScanDiagnostics(uint8_t err28, uint8_t err29) {
+    Serial.printf("[BNO055] Retry #%lu: not detected on SDA=%d SCL=%d (0x28 err=%u, 0x29 err=%u). I2C scan:",
+                  static_cast<unsigned long>(g_bno_retry_count),
+                  kI2cSdaPin, kI2cSclPin,
+                  static_cast<unsigned>(err28),
+                  static_cast<unsigned>(err29));
+    int found = 0;
+    for (uint8_t addr = 0x08; addr <= 0x77; ++addr) {
+        if (probeI2cAddress(addr) == 0) {
+            Serial.printf(" 0x%02X", static_cast<unsigned>(addr));
+            ++found;
+        }
+    }
+    if (found == 0) {
+        Serial.println(" none (check VIN=3V3, GND, SDA=21, SCL=22, PS0=GND, PS1=GND)");
+    } else {
+        Serial.println();
+    }
+}
+
 bool tryInitBno055() {
-    if (g_bno_primary.begin(OPERATION_MODE_NDOF)) {
+    const uint8_t err28 = probeI2cAddress(0x28);
+    if (err28 == 0 && g_bno_primary.begin(OPERATION_MODE_NDOF)) {
         g_bno = &g_bno_primary;
         delay(100);
         g_bno->setExtCrystalUse(true);
         Serial.println("[BNO055] Initialized at I2C 0x28 (NDOF mode)");
         return true;
     }
-    if (g_bno_secondary.begin(OPERATION_MODE_NDOF)) {
+
+    const uint8_t err29 = probeI2cAddress(0x29);
+    if (err29 == 0 && g_bno_secondary.begin(OPERATION_MODE_NDOF)) {
         g_bno = &g_bno_secondary;
         delay(100);
         g_bno->setExtCrystalUse(true);
         Serial.println("[BNO055] Initialized at I2C 0x29 (NDOF mode)");
         return true;
     }
+
+    // Recover the ESP32 I2C peripheral if a clock-stretch timeout locked the bus
+    if (err28 == 5 || err29 == 5) {
+        initI2cBus();
+    }
+
+    ++g_bno_retry_count;
+    logI2cScanDiagnostics(err28, err29);
     g_bno = nullptr;
     return false;
 }
@@ -304,9 +367,7 @@ void serviceBno055(uint32_t now_ms) {
     if (g_bno == nullptr) {
         if (now_ms - g_last_bno_retry_ms >= kBnoRetryIntervalMs) {
             g_last_bno_retry_ms = now_ms;
-            if (!tryInitBno055()) {
-                Serial.println("[BNO055] Not detected on I2C (0x28/0x29). Retrying in 3s...");
-            }
+            tryInitBno055();
         }
         return;
     }
@@ -395,13 +456,10 @@ void setup() {
     Serial.printf("[M10] UART2 initialized on RX=GPIO%d TX=GPIO%d @ %lu bps\n",
                   kLidarRxPin, kLidarTxPin, static_cast<unsigned long>(kLidarBaud));
 
-    // Initialize BNO055 over I2C (100 kHz + clock-stretch timeout)
-    Wire.begin(kI2cSdaPin, kI2cSclPin);
-    Wire.setClock(kI2cClockHz);
-    Wire.setTimeOut(kI2cTimeoutMs);
-    if (!tryInitBno055()) {
-        Serial.println("[BNO055] Warning: Not detected on I2C (SDA=21, SCL=22). Will keep retrying.");
-    }
+    // Initialize BNO055 over I2C (50 kHz + clock-stretch timeout; allow 700 ms for BNO055 POR)
+    delay(500);
+    initI2cBus();
+    tryInitBno055();
 
     g_espnow_ready = setupEspNow();
 

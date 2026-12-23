@@ -23,7 +23,8 @@ inline constexpr std::uint8_t kSerialBridgeSync1 = 0x55;
 inline constexpr std::size_t kWifiFrameHeaderSize = 8;
 inline constexpr std::size_t kWifiImuPayloadSize = 20;
 inline constexpr std::size_t kWifiHeartbeatPayloadSize = 16;
-inline constexpr std::size_t kSerialBridgeMaxPayload = 1024;
+// ESP-NOW v2 carries up to 1470 bytes per packet -> 1470 - 8-byte "M1" header = 1462 payload.
+inline constexpr std::size_t kSerialBridgeMaxPayload = 1462;
 
 enum class WifiPacketType : std::uint8_t {
     LidarRaw = 0x01,
@@ -59,6 +60,14 @@ bool parseWifiEndpointSpec(
     const std::string& spec,
     std::string& out_bind_ip,
     std::uint16_t& out_port);
+
+// Parses an ESP-NOW receiver (USB bridge) selection into its serial port name.
+// Supported forms: "ESP-NOW Receiver (COM5)", "espnow:COM5", "espnow://COM5".
+// Returns false for plain serial ports, Wi-Fi endpoints, or an empty port name.
+bool parseEspNowPortSpec(const std::string& spec, std::string& out_serial_port);
+
+// Formats the GUI dropdown label for an ESP-NOW receiver on the given serial port.
+std::string formatEspNowPortLabel(const std::string& serial_port);
 
 // Formats a standard GUI dropdown label for a Wi-Fi UDP endpoint.
 std::string formatWifiEndpointLabel(const std::string& bind_ip, std::uint16_t port);
